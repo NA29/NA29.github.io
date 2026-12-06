@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LLM Inference Engine — Nathan Audegond</title>
+  <meta name="description" content="From-scratch LLM inference engine with continuous batching, paged KV cache, Triton kernels, and CUDA Graphs.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="project-page">
+  <main>
+    <header>
+      <div class="identity">
+        <h1><a href="../index.html">Nathan Audegond</a></h1>
+        <p class="location">Montreal, QC</p>
+      </div>
+    </header>
+
+    <a class="back-link" href="../index.html">&larr; Back</a>
+
+    <div class="article-header">
+      <h1>LLM Inference Engine</h1>
+      <p class="article-sub">Python · PyTorch · Triton · CUDA Graphs</p>
+    </div>
+
+    <p>
+      An LLM serving engine written from scratch with continuous batching and a block-based paged
+      KV cache. Built to study how modern serving stacks eliminate memory fragmentation and CPU
+      launch overhead during autoregressive decode.
+    </p>
+
+    <div class="metrics-grid">
+      <div>
+        <div class="metric-value">4,100 tok/s</div>
+        <div class="metric-label">Llama-3.2-1B on 1&times; A10G (78% of vLLM)</div>
+      </div>
+      <div>
+        <div class="metric-value">4.6&times;</div>
+        <div class="metric-label">Concurrent requests vs. static preallocation</div>
+      </div>
+      <div>
+        <div class="metric-value">1,000 / 1,000</div>
+        <div class="metric-label">Exact greedy match vs. HF Transformers</div>
+      </div>
+    </div>
+
+    <section aria-labelledby="bench-heading">
+      <h2 id="bench-heading">Benchmarks</h2>
+      <div class="bench-group">
+        <div class="bench-caption">Output throughput — Llama-3.2-1B on 1&times; A10G GPU</div>
+        <div class="bench-row">
+          <span class="bench-label">vLLM</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <span class="bench-val">~5,256 tok/s</span>
+        </div>
+        <div class="bench-row primary">
+          <span class="bench-label">This engine</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 78%"></div></div>
+          <span class="bench-val">4,100 tok/s</span>
+        </div>
+      </div>
+
+      <div class="bench-group">
+        <div class="bench-caption">Sustained request rate under 500 ms p99 TTFT SLO</div>
+        <div class="bench-row primary">
+          <span class="bench-label">Continuous batch</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <span class="bench-val">3.2&times;</span>
+        </div>
+        <div class="bench-row">
+          <span class="bench-label">Static batch</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 31.25%"></div></div>
+          <span class="bench-val">1.0&times;</span>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="notes-heading">
+      <h2 id="notes-heading">Implementation notes</h2>
+      <ul class="detail-list">
+        <li>
+          Block-based KV cache allocation avoids per-request max-length preallocation, fitting
+          4.6&times; more concurrent sequences in the same A10G GPU memory budget.
+        </li>
+        <li>
+          Wrote a custom Triton paged-attention kernel and captured the decode step as CUDA Graphs,
+          cutting per-token latency by 2.3&times; by removing Python/CUDA launch overhead.
+        </li>
+        <li>
+          Verified numerical and sampling correctness by matching Hugging Face Transformers greedy
+          outputs across 1,000/1,000 test prompts.
+        </li>
+      </ul>
+    </section>
+
+    <footer>
+      <nav class="links" aria-label="Project links">
+        <!-- TODO: replace with exact repository URL -->
+        <a href="https://github.com/NA29" target="_blank" rel="noreferrer">View on GitHub &nearr;</a>
+        <a href="../index.html">Home</a>
+      </nav>
+      <span class="footer-note">PyTorch · Triton</span>
+    </footer>
+  </main>
+</body>
+</html>

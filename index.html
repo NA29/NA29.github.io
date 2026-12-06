@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nathan Audegond</title>
+  <meta name="description" content="Nathan Audegond — Software engineering at McGill, incoming infrastructure intern at Shopify.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="top-strip" aria-hidden="true">
+    <canvas data-top-canvas></canvas>
+  </div>
+
+  <main>
+    <header>
+      <div class="identity">
+        <h1><a href="index.html">Nathan Audegond</a></h1>
+        <p class="location">Montreal, QC</p>
+      </div>
+    </header>
+
+    <p>
+      Software engineering at McGill, joining Shopify this winter. Outside of code, I go to
+      the gym, take photos, read manga, and play League.
+    </p>
+
+    <section aria-labelledby="projects-heading">
+      <h2 id="projects-heading">Projects</h2>
+      <ul class="project-list">
+        <li>
+          <a class="project-item" href="projects/redis-cache.html">
+            <div class="project-top">
+              <span class="project-title">Redis-Compatible In-Memory Cache</span>
+              <span class="project-meta">C++20 · io_uring</span>
+            </div>
+            <p class="project-desc">
+              Shared-nothing, thread-per-core cache with batched io_uring I/O, differential-tested against Redis across 20M operations.
+            </p>
+          </a>
+        </li>
+        <li>
+          <a class="project-item" href="projects/llm-engine.html">
+            <div class="project-top">
+              <span class="project-title">LLM Inference Engine</span>
+              <span class="project-meta">Python · PyTorch · Triton</span>
+            </div>
+            <p class="project-desc">
+              From-scratch serving engine with continuous batching, a paged KV cache, custom Triton paged-attention, and CUDA Graphs.
+            </p>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="work-heading">
+      <h2 id="work-heading">Work</h2>
+      <ul class="work-list">
+        <li class="work-row">
+          <div class="work-left">
+            <span class="work-company">Shopify</span>
+            <span class="work-role">Infrastructure Intern (Incoming)</span>
+          </div>
+          <span class="work-date">2027</span>
+        </li>
+        <li class="work-row">
+          <div class="work-left">
+            <span class="work-company">Intact Financial</span>
+            <span class="work-role">Software Engineer Intern</span>
+          </div>
+          <span class="work-date">2026</span>
+        </li>
+        <li class="work-row">
+          <div class="work-left">
+            <span class="work-company">Optim-Structure</span>
+            <span class="work-role">Software Engineer</span>
+          </div>
+          <span class="work-date">2025 – 2026</span>
+        </li>
+        <li class="work-row">
+          <div class="work-left">
+            <span class="work-company">Transport Canada</span>
+            <span class="work-role">Data Engineer Intern</span>
+          </div>
+          <span class="work-date">2025</span>
+        </li>
+      </ul>
+    </section>
+
+    <footer>
+      <nav class="links" aria-label="Links">
+        <a href="https://github.com/NA29" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://linkedin.com/in/nathanaudegond" target="_blank" rel="noreferrer">LinkedIn</a>
+        <a href="mailto:nathan.audegond@hotmail.com">Email</a>
+      </nav>
+      <span class="footer-note">NA29</span>
+    </footer>
+  </main>
+  <script src="strip.js"></script>
+</body>
+</html>

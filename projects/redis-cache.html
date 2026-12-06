@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Redis-Compatible In-Memory Cache — Nathan Audegond</title>
+  <meta name="description" content="Shared-nothing, thread-per-core Redis-compatible cache in C++20 using io_uring.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="project-page">
+  <main>
+    <header>
+      <div class="identity">
+        <h1><a href="../index.html">Nathan Audegond</a></h1>
+        <p class="location">Montreal, QC</p>
+      </div>
+    </header>
+
+    <a class="back-link" href="../index.html">&larr; Back</a>
+
+    <div class="article-header">
+      <h1>Redis-Compatible In-Memory Cache</h1>
+      <p class="article-sub">C++20 · Linux io_uring · Thread-per-core</p>
+    </div>
+
+    <p>
+      A Redis-compatible in-memory cache built from scratch in C++20 around a shared-nothing,
+      thread-per-core architecture. Each core owns its own shard and event loop to eliminate
+      cross-core lock contention, with batched asynchronous I/O through Linux <code>io_uring</code>.
+    </p>
+
+    <div class="metrics-grid">
+      <div>
+        <div class="metric-value">900k ops/s</div>
+        <div class="metric-label">Sustained on 8 cores at &lt;300 &mu;s p99</div>
+      </div>
+      <div>
+        <div class="metric-value">1.7&times;</div>
+        <div class="metric-label">Throughput vs. Redis 7 (I/O threads)</div>
+      </div>
+      <div>
+        <div class="metric-value">20M ops</div>
+        <div class="metric-label">Differential tests vs. Redis, 0 mismatches</div>
+      </div>
+    </div>
+
+    <section aria-labelledby="bench-heading">
+      <h2 id="bench-heading">Benchmarks</h2>
+      <div class="bench-group">
+        <div class="bench-caption">8-core throughput under &lt;300 &mu;s p99 target</div>
+        <div class="bench-row primary">
+          <span class="bench-label">This cache</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <span class="bench-val">900k ops/s</span>
+        </div>
+        <div class="bench-row">
+          <span class="bench-label">Redis 7 (I/O)</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 58.8%"></div></div>
+          <span class="bench-val">~529k ops/s</span>
+        </div>
+      </div>
+
+      <div class="bench-group">
+        <div class="bench-caption">Per-core throughput (io_uring vs. epoll build)</div>
+        <div class="bench-row primary">
+          <span class="bench-label">io_uring</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <span class="bench-val">+24%</span>
+        </div>
+        <div class="bench-row">
+          <span class="bench-label">epoll baseline</span>
+          <div class="bench-track"><div class="bench-fill" style="width: 80.6%"></div></div>
+          <span class="bench-val">1.0&times;</span>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="notes-heading">
+      <h2 id="notes-heading">Implementation notes</h2>
+      <ul class="detail-list">
+        <li>
+          Shared-nothing sharding pins each partition and event loop to a single core, avoiding mutex
+          overhead and cross-core cache-line bouncing on hot keys.
+        </li>
+        <li>
+          Switching the event loop from <code>epoll</code> to batched <code>io_uring</code>
+          submissions reduced syscalls per request by 6&times; and lifted per-core throughput by 24%.
+        </li>
+        <li>
+          Protocol and command semantics were validated with a 20M-operation differential test
+          harness running identical randomized workloads against a live Redis instance.
+        </li>
+      </ul>
+    </section>
+
+    <footer>
+      <nav class="links" aria-label="Project links">
+        <!-- TODO: replace with exact repository URL -->
+        <a href="https://github.com/NA29" target="_blank" rel="noreferrer">View on GitHub &nearr;</a>
+        <a href="../index.html">Home</a>
+      </nav>
+      <span class="footer-note">C++20</span>
+    </footer>
+  </main>
+</body>
+</html>
