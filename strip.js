@@ -5,17 +5,26 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let DPR = Math.min(window.devicePixelRatio || 1, 2);
-  let w = window.innerWidth;
-  let h = 120;
+  let w = 0;
+  let h = 0;
   const FG = '#ecebe8';
 
   const mouse = { x: -999, y: -999, inside: false };
 
-  function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
+  function resize(force = false) {
+    const nextDPR = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.parentElement.getBoundingClientRect();
-    w = Math.max(300, Math.floor(rect.width));
-    h = Math.max(80, Math.floor(rect.height));
+    const nextW = Math.max(280, Math.floor(rect.width));
+    const nextH = Math.max(64, Math.floor(rect.height));
+
+    // Ignore mobile browser URL-bar scroll resize events when canvas size didn't actually change
+    if (!force && Math.abs(nextW - w) < 2 && Math.abs(nextH - h) < 2 && nextDPR === DPR) {
+      return;
+    }
+
+    DPR = nextDPR;
+    w = nextW;
+    h = nextH;
     canvas.width = w * DPR;
     canvas.height = h * DPR;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -131,7 +140,8 @@
     walls[idx(goal[0] - 1, goal[1])] = 0;
     ast = { cell, cols, rows, ox, oy, walls, start, goal, last: 0 };
     resetAstarSearch();
-    for (let k = 0; k < 95; k++) stepAstar();
+    const presteps = w < 500 ? 40 : 95;
+    for (let k = 0; k < presteps; k++) stepAstar();
   }
   function resetAstarSearch() {
     const n = ast.cols * ast.rows;
@@ -242,18 +252,24 @@
     const cell = 3;
     const cols = Math.floor(w / cell);
     const rows = Math.floor(h / cell);
+    const ants = w < 500
+      ? [
+          { x: Math.floor(cols * 0.3), y: Math.floor(rows * 0.42), d: 0 },
+          { x: Math.floor(cols * 0.7), y: Math.floor(rows * 0.42), d: 2 },
+        ]
+      : [
+          { x: Math.floor(cols * 0.16), y: Math.floor(rows * 0.4), d: 0 },
+          { x: Math.floor(cols * 0.38), y: Math.floor(rows * 0.4), d: 1 },
+          { x: Math.floor(cols * 0.62), y: Math.floor(rows * 0.4), d: 2 },
+          { x: Math.floor(cols * 0.84), y: Math.floor(rows * 0.4), d: 3 },
+        ];
     ant = {
       cell, cols, rows,
       grid: new Uint8Array(cols * rows),
-      ants: [
-        { x: Math.floor(cols * 0.16), y: Math.floor(rows * 0.4), d: 0 },
-        { x: Math.floor(cols * 0.38), y: Math.floor(rows * 0.4), d: 1 },
-        { x: Math.floor(cols * 0.62), y: Math.floor(rows * 0.4), d: 2 },
-        { x: Math.floor(cols * 0.84), y: Math.floor(rows * 0.4), d: 3 },
-      ],
+      ants,
       last: 0,
     };
-    for (let i = 0; i < 950; i++) stepAnt();
+    for (let i = 0; i < (w < 500 ? 600 : 950); i++) stepAnt();
   }
   function stepAnt() {
     const { cols, rows, grid, ants } = ant;
@@ -288,7 +304,7 @@
   // --- Mode 3: Voronoi Cell Drift ---
   let vorSites = [];
   function initVoronoi() {
-    const count = w > 900 ? 28 : 20;
+    const count = w > 900 ? 28 : (w < 500 ? 12 : 20);
     vorSites = Array.from({ length: count }, (_, i) => ({
       x: ((i + 0.15 + Math.random() * 0.7) / count) * w,
       y: 10 + Math.random() * (h - 28),
@@ -382,9 +398,13 @@
     modes[modeIdx].tick(performance.now());
   });
 
-  window.addEventListener('resize', resize);
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => resize(false), 120);
+  });
 
-  resize();
+  resize(true);
 
   function loop(t) {
     modes[modeIdx].tick(t);
