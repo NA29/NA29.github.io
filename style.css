@@ -52,6 +52,7 @@ body {
   padding: 0;
   min-height: 100vh;
   min-height: 100svh;
+  overflow-x: clip;
   background: var(--bg);
 }
 
