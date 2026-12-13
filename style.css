@@ -1,13 +1,19 @@
+@view-transition {
+  navigation: auto;
+}
+
 :root {
   color-scheme: dark;
   --bg: #111110;
   --fg: #ecebe8;
-  --muted: #8c8c8a;
-  --faint: #5e5e5c;
+  --body: #cfcdc7;
+  --muted: #8f8e8a;
+  --faint: #72726e;
   --border: #242422;
   --surface: #191918;
   --bar: #e4e3df;
   --bar-muted: #343431;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -20,19 +26,33 @@
 
 html {
   background: var(--bg);
-  color: var(--fg);
+  color: var(--body);
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.65;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(236, 235, 232, 0.16);
+  color: var(--fg);
+}
+
+:focus-visible {
+  outline: 1.5px solid rgba(236, 235, 232, 0.45);
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 
 body {
   margin: 0;
   padding: 0;
   min-height: 100vh;
+  min-height: 100svh;
+  background: var(--bg);
 }
 
 .home-page {
@@ -51,6 +71,12 @@ body {
   z-index: 0;
   pointer-events: none;
   user-select: none;
+  opacity: 0;
+  transition: opacity 0.48s var(--ease-out);
+}
+
+.pond-canvas.is-ready {
+  opacity: 1;
 }
 
 main {
@@ -59,16 +85,34 @@ main {
   width: 100%;
   max-width: 668px;
   margin: 0 auto;
-  padding: 72px 24px 88px;
+  padding: 72px max(24px, env(safe-area-inset-right)) max(88px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
 }
 
+/* Optical upward bias on desktop so content feels centered, not sunk */
 .home-page main {
-  max-width: 608px;
-  padding: 52px 24px;
+  max-width: 604px;
+  padding: 36px max(24px, env(safe-area-inset-right)) 72px max(24px, env(safe-area-inset-left));
 }
 
 .project-page main {
-  padding-top: 72px;
+  padding-top: max(68px, calc(48px + env(safe-area-inset-top)));
+}
+
+/* Subtle staggered entrance */
+.reveal {
+  animation: fade-up 0.42s var(--ease-out) both;
+  animation-delay: calc(var(--d, 0) * 42ms);
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* Header */
@@ -77,10 +121,6 @@ header {
   justify-content: space-between;
   align-items: baseline;
   gap: 16px;
-  margin-bottom: 32px;
-}
-
-.home-page header {
   margin-bottom: 24px;
 }
 
@@ -88,13 +128,15 @@ header {
   margin: 0;
   font-size: 16px;
   font-weight: 550;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.018em;
   color: var(--fg);
+  text-wrap: balance;
 }
 
 .identity h1 a {
   text-decoration: none;
   color: inherit;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .location {
@@ -106,20 +148,26 @@ header {
 /* Prose */
 p {
   margin: 0 0 16px;
-  color: var(--fg);
+  color: var(--body);
+  text-wrap: pretty;
 }
 
 p.muted {
   color: var(--muted);
 }
 
+.intro {
+  margin-bottom: 0;
+}
+
 a {
   color: var(--fg);
   text-decoration: underline;
-  text-decoration-color: var(--border);
+  text-decoration-color: rgba(236, 235, 232, 0.24);
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
-  transition: text-decoration-color 0.15s ease, color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: text-decoration-color 0.16s var(--ease-out), color 0.16s var(--ease-out), opacity 0.22s var(--ease-out);
 }
 
 a:hover {
@@ -129,6 +177,7 @@ a:hover {
 code {
   font-family: var(--font-mono);
   font-size: 0.88em;
+  color: var(--fg);
   background: var(--surface);
   padding: 1px 5px;
   border-radius: 4px;
@@ -136,7 +185,7 @@ code {
 
 /* Sections */
 section {
-  margin-top: 48px;
+  margin-top: 44px;
 }
 
 .home-page section {
@@ -151,7 +200,7 @@ section h2 {
   letter-spacing: 0.01em;
 }
 
-/* Projects */
+/* Projects — boxless sibling dimming over the pond, exact rhythm match with Work */
 .project-list {
   list-style: none;
   margin: -6px 0;
@@ -167,36 +216,36 @@ section h2 {
   align-items: baseline;
   gap: 16px;
   text-decoration: none;
-  padding: 6px 12px;
-  margin: 0 -12px;
-  border-radius: 7px;
+  padding: 6px 0;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 0.16s ease, opacity 0.16s ease;
+  transition: opacity 0.22s var(--ease-out);
 }
 
 @media (hover: hover) {
-  .project-row:hover {
-    background: rgba(25, 25, 24, 0.76);
+  .project-list:has(.project-row:hover) .project-row:not(:hover) {
+    opacity: 0.4;
   }
 
-  .project-row:hover .project-meta {
+  .project-row:hover .project-meta,
+  .project-row:focus-visible .project-meta {
     color: var(--muted);
   }
 
-  .project-row:hover .project-arrow {
+  .project-row:hover .project-arrow,
+  .project-row:focus-visible .project-arrow {
     color: var(--fg);
     transform: translateX(3px);
   }
 }
 
 .project-row:active {
-  opacity: 0.72;
+  opacity: 0.65;
 }
 
 .project-title {
   font-weight: 500;
   color: var(--fg);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
 }
 
 .project-arrow {
@@ -204,7 +253,7 @@ section h2 {
   margin-left: 6px;
   font-size: 13px;
   color: var(--faint);
-  transition: transform 0.16s ease, color 0.16s ease;
+  transition: transform 0.2s var(--ease-out), color 0.18s var(--ease-out);
 }
 
 .project-meta {
@@ -212,7 +261,7 @@ section h2 {
   font-size: 12px;
   color: var(--faint);
   white-space: nowrap;
-  transition: color 0.16s ease;
+  transition: color 0.18s var(--ease-out);
 }
 
 /* Experience */
@@ -242,6 +291,7 @@ section h2 {
 .work-company {
   font-weight: 500;
   color: var(--fg);
+  letter-spacing: -0.012em;
 }
 
 .work-role {
@@ -259,8 +309,8 @@ section h2 {
 
 /* Footer */
 footer {
-  margin-top: 64px;
-  padding-top: 24px;
+  margin-top: 56px;
+  padding-top: 22px;
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
@@ -271,7 +321,7 @@ footer {
 }
 
 .home-page footer {
-  margin-top: 44px;
+  margin-top: 42px;
   padding-top: 20px;
 }
 
@@ -284,9 +334,21 @@ footer {
 .links a {
   color: var(--muted);
   text-decoration: none;
+  transition: color 0.18s var(--ease-out), opacity 0.22s var(--ease-out);
 }
 
-.links a:hover {
+@media (hover: hover) {
+  .links:has(a:hover) a:not(:hover) {
+    opacity: 0.45;
+  }
+
+  .links a:hover,
+  .links a:focus-visible {
+    color: var(--fg);
+  }
+}
+
+.links a.is-copied {
   color: var(--fg);
 }
 
@@ -298,26 +360,44 @@ footer {
 
 /* Project detail pages */
 .back-link {
-  display: inline-block;
-  margin-bottom: 32px;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 36px;
+  font-size: 13.5px;
   color: var(--muted);
   text-decoration: none;
+  transition: color 0.18s var(--ease-out);
 }
 
-.back-link:hover {
-  color: var(--fg);
+.back-arrow {
+  display: inline-block;
+  transition: transform 0.2s var(--ease-out);
+}
+
+@media (hover: hover) {
+  .back-link:hover,
+  .back-link:focus-visible {
+    color: var(--fg);
+  }
+
+  .back-link:hover .back-arrow,
+  .back-link:focus-visible .back-arrow {
+    transform: translateX(-3px);
+  }
 }
 
 .article-header {
-  margin-bottom: 28px;
+  margin-bottom: 26px;
 }
 
 .article-header h1 {
   margin: 0;
   font-size: 20px;
   font-weight: 550;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.022em;
+  color: var(--fg);
+  text-wrap: balance;
 }
 
 .article-sub {
@@ -332,7 +412,7 @@ footer {
   grid-template-columns: repeat(3, 1fr);
   gap: 16px;
   margin: 28px 0;
-  padding: 16px 0;
+  padding: 18px 0;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
@@ -346,28 +426,30 @@ footer {
 }
 
 .metric-label {
-  margin-top: 2px;
-  font-size: 12px;
+  margin-top: 3px;
+  font-size: 12.5px;
   color: var(--muted);
-  line-height: 1.4;
+  line-height: 1.42;
+  text-wrap: balance;
 }
 
 .bench-group {
-  margin: 28px 0;
+  margin: 26px 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 13px;
 }
 
 .bench-caption {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--muted);
   margin-bottom: 2px;
+  text-wrap: balance;
 }
 
 .bench-row {
   display: grid;
-  grid-template-columns: 140px 1fr 84px;
+  grid-template-columns: 140px 1fr minmax(96px, auto);
   align-items: center;
   gap: 12px;
   font-size: 13px;
@@ -393,6 +475,17 @@ footer {
   height: 100%;
   background: var(--bar-muted);
   border-radius: 3px;
+  transform-origin: left center;
+  animation: bar-grow 0.65s var(--ease-out) 0.18s both;
+}
+
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 
 .bench-row.primary .bench-fill {
@@ -405,6 +498,7 @@ footer {
   color: var(--muted);
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .bench-row.primary .bench-val {
@@ -414,57 +508,79 @@ footer {
 .detail-list {
   margin: 0;
   padding-left: 18px;
-  color: var(--fg);
+  color: var(--body);
 }
 
 .detail-list li {
   margin-bottom: 10px;
+  text-wrap: pretty;
+}
+
+/* Portrait & phone-first dedicated layout (not compressed desktop) */
+@media (max-width: 760px) {
+  .home-page {
+    justify-content: flex-start;
+  }
+
+  /* Intentional top & bottom open pond windows framing the phone screen */
+  .home-page main {
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+    padding: clamp(92px, 15svh, 134px) max(22px, env(safe-area-inset-right)) max(78px, calc(58px + env(safe-area-inset-bottom))) max(22px, env(safe-area-inset-left));
+  }
+
+  .home-page footer {
+    margin-top: auto;
+    padding-top: 20px;
+  }
+
+  .home-page section:last-of-type {
+    margin-bottom: 36px;
+  }
 }
 
 @media (max-width: 540px) {
   html {
     font-size: 15px;
-    line-height: 1.62;
+    line-height: 1.6;
   }
 
-  .home-page {
-    justify-content: flex-start;
+  main {
+    padding: max(40px, calc(28px + env(safe-area-inset-top))) max(20px, env(safe-area-inset-right)) max(56px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }
 
-  main,
   .home-page main {
-    padding: 44px 20px max(56px, env(safe-area-inset-bottom));
+    padding: clamp(88px, 14.5svh, 126px) max(20px, env(safe-area-inset-right)) max(72px, calc(54px + env(safe-area-inset-bottom))) max(20px, env(safe-area-inset-left));
   }
 
   .project-page main {
-    padding-top: 36px;
+    padding-top: max(36px, calc(24px + env(safe-area-inset-top)));
   }
 
-  header,
-  .home-page header {
-    margin-bottom: 22px;
+  header {
+    margin-bottom: 20px;
   }
 
   section,
   .home-page section {
-    margin-top: 34px;
+    margin-top: 32px;
   }
 
   section h2 {
     margin-bottom: 12px;
   }
 
+  /* Comfortable >= 44px touch targets with exact visual rhythm */
   .project-list {
-    margin: 0;
-    gap: 16px;
+    margin: -8px 0;
+    gap: 0;
   }
 
   .project-row {
     flex-direction: column;
     gap: 2px;
-    padding: 0;
-    margin: 0;
-    border-radius: 0;
+    padding: 9px 0;
   }
 
   .project-meta {
@@ -472,7 +588,7 @@ footer {
   }
 
   .work-list {
-    gap: 16px;
+    gap: 15px;
   }
 
   .work-row {
@@ -504,26 +620,52 @@ footer {
   }
 
   footer {
-    margin-top: 48px;
-    padding-top: 20px;
+    margin-top: 44px;
+    padding-top: 18px;
   }
 
   .links {
-    gap: 20px;
+    gap: 6px;
+    margin-left: -8px;
+  }
+
+  .links a {
+    padding: 8px;
   }
 
   .back-link {
-    margin-bottom: 24px;
+    padding: 8px 8px 8px 0;
+    margin: -8px 0 22px;
   }
 
   .article-header h1 {
     font-size: 18.5px;
   }
 
+  /* Sleek compact KPI rows on mobile instead of a tall 3-block stack */
   .metrics-grid {
     grid-template-columns: 1fr;
+    gap: 12px;
+    margin: 22px 0;
+    padding: 14px 0;
+  }
+
+  .metric-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
     gap: 14px;
-    margin: 24px 0;
+  }
+
+  .metric-value {
+    font-size: 14.5px;
+    white-space: nowrap;
+  }
+
+  .metric-label {
+    margin-top: 0;
+    font-size: 12px;
+    text-align: right;
   }
 
   .bench-row {
@@ -546,5 +688,29 @@ footer {
     grid-column: 1 / -1;
     grid-row: 2;
     height: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal,
+  .bench-fill {
+    animation: none;
+  }
+
+  .pond-canvas {
+    transition: none;
+    opacity: 1;
+  }
+
+  a,
+  .project-row,
+  .project-arrow,
+  .back-arrow {
+    transition: none;
+  }
+
+  .project-row:hover .project-arrow,
+  .back-link:hover .back-arrow {
+    transform: none;
   }
 }

@@ -5,52 +5,58 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111110">
   <title>LLM Inference Engine — Nathan Audegond</title>
-  <meta name="description" content="From-scratch LLM inference engine with continuous batching, paged KV cache, Triton kernels, and CUDA Graphs.">
+  <meta name="description" content="From-scratch LLM inference engine with continuous batching, paged KV cache, custom Triton paged-attention kernels, and CUDA Graphs.">
+  <link rel="canonical" href="https://na29.dev/projects/llm-engine.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Nathan Audegond">
+  <meta property="og:title" content="LLM Inference Engine — Nathan Audegond">
+  <meta property="og:description" content="From-scratch LLM inference engine with continuous batching, paged KV cache, custom Triton kernels, and CUDA Graphs.">
+  <meta property="og:url" content="https://na29.dev/projects/llm-engine.html">
+  <meta property="og:image" content="https://na29.dev/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="LLM Inference Engine — Nathan Audegond">
+  <meta name="twitter:description" content="From-scratch LLM inference engine with continuous batching, paged KV cache, custom Triton kernels, and CUDA Graphs.">
+  <meta name="twitter:image" content="https://na29.dev/og.png">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../style.css">
 </head>
 <body class="project-page">
-  <canvas class="pond-canvas" data-pond-canvas aria-hidden="true"></canvas>
   <main>
-    <header>
-      <div class="identity">
-        <h1><a href="../index.html">Nathan Audegond</a></h1>
-        <p class="location">Montreal, QC</p>
-      </div>
-    </header>
+    <a class="back-link reveal" style="--d: 0" href="../"><span class="back-arrow" aria-hidden="true">&larr;</span> Nathan Audegond</a>
 
-    <a class="back-link" href="../index.html">&larr; Back</a>
-
-    <div class="article-header">
+    <div class="article-header reveal" style="--d: 1">
       <h1>LLM Inference Engine</h1>
       <p class="article-sub">Python · PyTorch · Triton · CUDA Graphs</p>
     </div>
 
-    <p>
-      An LLM serving engine written from scratch with continuous batching and a block-based paged
-      KV cache. Built to study how modern serving stacks eliminate memory fragmentation and CPU
-      launch overhead during autoregressive decode.
+    <p class="reveal" style="--d: 2">
+      An LLM serving engine written from scratch with continuous batching, a block-based paged KV
+      cache, custom Triton paged-attention kernels, and CUDA Graph capture to eliminate memory
+      fragmentation and CPU launch overhead during autoregressive decode.
     </p>
 
-    <div class="metrics-grid">
-      <div>
+    <div class="metrics-grid reveal" style="--d: 3">
+      <div class="metric-item">
         <div class="metric-value">4,100 tok/s</div>
         <div class="metric-label">Llama-3.2-1B on 1&times; A10G (78% of vLLM)</div>
       </div>
-      <div>
+      <div class="metric-item">
         <div class="metric-value">4.6&times;</div>
         <div class="metric-label">Concurrent requests vs. static preallocation</div>
       </div>
-      <div>
+      <div class="metric-item">
         <div class="metric-value">1,000 / 1,000</div>
         <div class="metric-label">Exact greedy match vs. HF Transformers</div>
       </div>
     </div>
 
-    <section aria-labelledby="bench-heading">
+    <section class="reveal" style="--d: 4" aria-labelledby="bench-heading">
       <h2 id="bench-heading">Benchmarks</h2>
       <div class="bench-group">
         <div class="bench-caption">Output throughput — Llama-3.2-1B on 1&times; A10G GPU</div>
@@ -81,7 +87,7 @@
       </div>
     </section>
 
-    <section aria-labelledby="notes-heading">
+    <section class="reveal" style="--d: 5" aria-labelledby="notes-heading">
       <h2 id="notes-heading">Implementation notes</h2>
       <ul class="detail-list">
         <li>
@@ -99,15 +105,13 @@
       </ul>
     </section>
 
-    <footer>
+    <footer class="reveal" style="--d: 6">
       <nav class="links" aria-label="Project links">
-        <!-- TODO: replace with exact repository URL -->
-        <a href="https://github.com/NA29" target="_blank" rel="noreferrer">View on GitHub &nearr;</a>
-        <a href="../index.html">Home</a>
+        <a href="https://github.com/NA29" target="_blank" rel="noreferrer">GitHub &nearr;</a>
+        <a href="redis-cache.html">Redis-Compatible Cache &rarr;</a>
       </nav>
-      <span class="footer-note">PyTorch · Triton</span>
+      <span class="footer-note">NA29</span>
     </footer>
   </main>
-  <script src="../pond.js"></script>
 </body>
 </html>

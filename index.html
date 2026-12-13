@@ -5,38 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111110">
   <title>Nathan Audegond</title>
-  <meta name="description" content="Nathan Audegond — Software engineering at McGill, incoming infrastructure intern at Shopify.">
+  <meta name="description" content="Nathan Audegond — Software engineering at McGill, systems and ML infrastructure. Joining Shopify this winter.">
+  <link rel="canonical" href="https://na29.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Nathan Audegond">
+  <meta property="og:title" content="Nathan Audegond">
+  <meta property="og:description" content="Software engineering at McGill, systems and ML infrastructure. Joining Shopify this winter.">
+  <meta property="og:url" content="https://na29.dev/">
+  <meta property="og:image" content="https://na29.dev/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Nathan Audegond — Systems &amp; ML Infrastructure">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Nathan Audegond">
+  <meta name="twitter:description" content="Software engineering at McGill, systems and ML infrastructure. Joining Shopify this winter.">
+  <meta name="twitter:image" content="https://na29.dev/og.png">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="home-page">
   <canvas class="pond-canvas" data-pond-canvas aria-hidden="true"></canvas>
 
   <main>
-    <header>
+    <header class="reveal" style="--d: 0">
       <div class="identity">
-        <h1><a href="index.html">Nathan Audegond</a></h1>
+        <h1><a href="./">Nathan Audegond</a></h1>
         <p class="location">Montreal, QC</p>
       </div>
     </header>
 
-    <p class="intro">
-      Software engineering at McGill, joining Shopify this winter. Outside of code, I go to
-      the gym, take photos, read manga, and play League.
+    <p class="intro reveal" style="--d: 1">
+      Software engineering at McGill, mostly interested in systems and ML infrastructure.
+      Joining Shopify this winter. Off-screen: gym, photography, manga, and League.
     </p>
 
-    <section aria-labelledby="work-heading">
+    <section class="reveal" style="--d: 2" aria-labelledby="projects-heading">
+      <h2 id="projects-heading">Projects</h2>
+      <ul class="project-list">
+        <li>
+          <a class="project-row" href="projects/redis-cache.html">
+            <span class="project-title">Redis-Compatible In-Memory Cache<span class="project-arrow" aria-hidden="true">&rarr;</span></span>
+            <span class="project-meta">C++20 · io_uring</span>
+          </a>
+        </li>
+        <li>
+          <a class="project-row" href="projects/llm-engine.html">
+            <span class="project-title">LLM Inference Engine<span class="project-arrow" aria-hidden="true">&rarr;</span></span>
+            <span class="project-meta">Python · PyTorch · Triton</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="reveal" style="--d: 3" aria-labelledby="work-heading">
       <h2 id="work-heading">Work</h2>
       <ul class="work-list">
         <li class="work-row">
           <div class="work-left">
             <span class="work-company">Shopify</span>
-            <span class="work-role">Infrastructure Intern (Incoming)</span>
+            <span class="work-role">Infrastructure Intern</span>
           </div>
-          <span class="work-date">2027</span>
+          <span class="work-date">Winter 2027</span>
         </li>
         <li class="work-row">
           <div class="work-left">
@@ -62,29 +95,11 @@
       </ul>
     </section>
 
-    <section aria-labelledby="projects-heading">
-      <h2 id="projects-heading">Projects</h2>
-      <ul class="project-list">
-        <li>
-          <a class="project-row" href="projects/redis-cache.html">
-            <span class="project-title">Redis-Compatible In-Memory Cache<span class="project-arrow" aria-hidden="true">&rarr;</span></span>
-            <span class="project-meta">C++20 · io_uring</span>
-          </a>
-        </li>
-        <li>
-          <a class="project-row" href="projects/llm-engine.html">
-            <span class="project-title">LLM Inference Engine<span class="project-arrow" aria-hidden="true">&rarr;</span></span>
-            <span class="project-meta">Python · PyTorch · Triton</span>
-          </a>
-        </li>
-      </ul>
-    </section>
-
-    <footer>
+    <footer class="reveal" style="--d: 4">
       <nav class="links" aria-label="Links">
         <a href="https://github.com/NA29" target="_blank" rel="noreferrer">GitHub</a>
-        <a href="https://linkedin.com/in/nathanaudegond" target="_blank" rel="noreferrer">LinkedIn</a>
-        <a href="mailto:nathan@na29.dev">Email</a>
+        <a href="https://www.linkedin.com/in/nathanaudegond" target="_blank" rel="noreferrer">LinkedIn</a>
+        <a href="mailto:nathan@na29.dev" data-copy-email="nathan@na29.dev" title="nathan@na29.dev">Email</a>
       </nav>
       <span class="footer-note">NA29</span>
     </footer>
