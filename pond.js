@@ -30,6 +30,16 @@
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
+  // Defensive layout styling so the DPR-scaled canvas never expands into document flow
+  // if style.css is stale-cached or slow to load.
+  canvas.style.position = 'fixed';
+  canvas.style.inset = '0';
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.zIndex = '0';
+  canvas.style.pointerEvents = 'none';
+
   // Quiet DevTools signature
   try {
     console.log(
