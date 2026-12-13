@@ -7,6 +7,20 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const mainEl = document.querySelector('main');
 
+  // Fresh seed per page load so lily pads randomize on every refresh,
+  // yet keep their layout coherently when resizing the window.
+  const pondSeed = (Math.random() * 0xffffffff) >>> 0;
+
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
   // --- Grid & viewport state ---
   let DPR = Math.min(window.devicePixelRatio || 1, 2);
   let w = 0;
@@ -36,8 +50,14 @@
     vy: 0,
     speed: 0,
     active: false,
+    isDown: false,
+    dragWater: false,
+    downX: 0,
+    downY: 0,
+    dragDist: 0,
     lastMoveTime: 0,
     lastWakeTime: 0,
+    lastDragTime: 0,
   };
 
   // --- Palette (minimalist dark pond + earthy Japanese koi tones) ---
@@ -46,9 +66,12 @@
     ripple: '#e2e5e3',
     rippleBright: '#f0efec',
     wake: '#c8cac7',
+    pellet: '#e2d7bc',
     padEdge: '#505e4c',
     padInner: '#3c4839',
     padVein: '#465442',
+    lotusPetal: '#c7857e',
+    lotusCore: '#ece5db',
 
     // Left hero koi: Kohaku (warm ivory + vermilion)
     kohakuBase: '#eceae3',
@@ -56,9 +79,9 @@
     kohakuSpot: '#dc653f',
     kohakuSpotBright: '#e87a54',
     kohakuFin: '#d5d2c9',
-    kohakuEye: '#262320',
+    kohakuEye: '#5e2e20',
 
-    // Right hero koi: Yamabuki / Sanke (pearl + ochre gold + subtle terracotta/sumi)
+    // Right hero koi: Yamabuki / Sanke (pearl + ochre gold + subtle cinnabar/sumi)
     sankeBase: '#e4e2db',
     sankeRidge: '#f2f0ea',
     sankeGold: '#d1a454',
@@ -66,12 +89,13 @@
     sankeAccent: '#c46845',
     sankeSumi: '#63615c',
     sankeFin: '#ccc6b6',
-    sankeEye: '#262320',
+    sankeEye: '#5e4c2e',
 
-    // Deep ambient koi (ghostly depth layer)
+    // Deep / submerged koi tone
     deepBase: '#96958e',
     deepSpot: '#8a7b66',
     deepFin: '#777670',
+    submerged: '#989790',
   };
 
   // Angle-aware ASCII contour glyphs for screen-space (Y-down):
@@ -98,7 +122,7 @@
     return a + (b - a) * t;
   }
 
-  // --- Content box tracking for smooth readability mask ---
+  // --- Content box tracking for smooth readability & depth-dive mask ---
   function updateMainRect() {
     if (!mainEl) {
       mainRect = { left: w * 0.25, right: w * 0.75, top: 0, bottom: h, hasMargins: w > 900 };
@@ -116,26 +140,40 @@
     };
   }
 
-  function contentMask(px, py, isClickRipple) {
-    const padX = 22;
-    const padY = 16;
+  // Returns 0.0 deeply inside <main>, 1.0 in open pond water (smooth feather)
+  function openWaterFactor(px, py) {
+    const padX = 20;
+    const padY = 14;
     const dx = Math.max(mainRect.left - padX - px, 0, px - (mainRect.right + padX));
     const dy = Math.max(mainRect.top - padY - py, 0, py - (mainRect.bottom + padY));
     const dist = Math.hypot(dx, dy);
-    const feather = 60;
+    const feather = 64;
     if (dist >= feather) return 1.0;
-
     const s = dist / feather;
-    const smooth = s * s * (3 - 2 * s);
+    return s * s * (3 - 2 * s);
+  }
+
+  function contentMask(px, py, isClickRipple) {
+    const open = openWaterFactor(px, py);
+    if (open >= 1.0) return 1.0;
     const floor = mainRect.hasMargins
-      ? (isClickRipple ? 0.36 : 0.22)
-      : (isClickRipple ? 0.44 : 0.34);
-    return floor + (1 - floor) * smooth;
+      ? (isClickRipple ? 0.34 : 0.20)
+      : (isClickRipple ? 0.42 : 0.30);
+    return floor + (1 - floor) * open;
+  }
+
+  function isInsideMainBox(px, py, pad = 16) {
+    return (
+      px >= mainRect.left - pad &&
+      px <= mainRect.right + pad &&
+      py >= mainRect.top - pad &&
+      py <= mainRect.bottom + pad
+    );
   }
 
   // --- Ripples ---
   const ripples = [];
-  let nextAmbientDrop = 2.4;
+  let nextAmbientDrop = 2.6;
 
   function spawnRipple(x, y, opts = {}) {
     ripples.push({
@@ -149,10 +187,24 @@
       freq: opts.freq ?? 0.23,
       isUser: Boolean(opts.isUser),
     });
-    if (ripples.length > 26) ripples.shift();
+    if (ripples.length > 28) ripples.shift();
   }
 
-  // --- Swimming wake particles ---
+  // --- Floating Food Pellets (discoverable click-in-calm-water Easter egg) ---
+  const pellets = [];
+
+  function spawnPellet(x, y) {
+    pellets.push({
+      x,
+      y,
+      age: 0,
+      maxAge: 9.5,
+      phase: Math.random() * Math.PI * 2,
+    });
+    if (pellets.length > 4) pellets.shift();
+  }
+
+  // --- Swimming Wake Particles ---
   const wakes = [];
 
   function spawnWake(x, y, vx, vy, strength) {
@@ -162,27 +214,31 @@
       vx,
       vy,
       age: 0,
-      maxAge: 0.75 + Math.random() * 0.45,
+      maxAge: 0.78 + Math.random() * 0.44,
       strength,
     });
     if (wakes.length > 90) wakes.shift();
   }
 
-  // --- Minimalist ASCII Lily Pads ---
+  // --- Constrained Random Minimalist Lily Pads (fresh composition per refresh) ---
   let lilyPads = [];
 
   function buildLilyPads() {
     lilyPads = [];
+    const rng = makeRng(pondSeed);
+
     if (!mainRect.hasMargins) {
-      // On narrow/mobile screens, keep the pond clean with one tiny corner pad
-      if (w >= 360) {
+      // Narrow / mobile screen: place 1–2 delicate pads in top/bottom open edge
+      if (w >= 340) {
+        const onRight = rng() < 0.65;
         lilyPads.push({
-          baseX: w - 34,
-          baseY: 42,
-          radius: 26,
-          notchAngle: 2.45,
-          notchHalf: 0.24,
-          phase: 0.7,
+          baseX: onRight ? w - 34 : 34,
+          baseY: 36 + rng() * 14,
+          radius: 22 + rng() * 7,
+          notchAngle: rng() * Math.PI * 2,
+          notchHalf: 0.22 + rng() * 0.06,
+          phase: rng() * Math.PI * 2,
+          hasLotus: rng() < 0.25,
           dx: 0,
           dy: 0,
         });
@@ -190,47 +246,111 @@
       return;
     }
 
-    const leftSpace = mainRect.left;
-    const rightSpace = w - mainRect.right;
+    const leftW = mainRect.left;
+    const rightW = w - mainRect.right;
 
-    // Upper-left quiet pad + small companion
-    const ulX = clamp(leftSpace * 0.34, 48, leftSpace - 54);
-    const ulY = clamp(h * 0.17, 74, 170);
-    lilyPads.push({
-      baseX: ulX,
-      baseY: ulY,
-      radius: clamp(leftSpace * 0.14, 34, 50),
-      notchAngle: 0.45,
-      notchHalf: 0.23,
-      phase: 0.2,
-      dx: 0,
-      dy: 0,
-    });
-    if (leftSpace > 190) {
-      lilyPads.push({
-        baseX: ulX + clamp(leftSpace * 0.21, 46, 68),
-        baseY: ulY - 22,
-        radius: clamp(leftSpace * 0.08, 20, 28),
-        notchAngle: 2.3,
-        notchHalf: 0.26,
-        phase: 2.1,
-        dx: 0,
-        dy: 0,
+    // Candidate corner zones: guarantee balanced composition across left & right margins
+    const leftTop = rng() < 0.55;
+    const rightTop = !leftTop ? rng() < 0.72 : rng() < 0.35;
+
+    const anchors = [
+      {
+        side: 'left',
+        space: leftW,
+        minX: 52,
+        maxX: Math.max(60, leftW - 56),
+        minY: leftTop ? 68 : Math.max(h * 0.66, h - 220),
+        maxY: leftTop ? Math.min(h * 0.30, 210) : h - 68,
+      },
+      {
+        side: 'right',
+        space: rightW,
+        minX: mainRect.right + 56,
+        maxX: Math.max(mainRect.right + 64, w - 52),
+        minY: rightTop ? 68 : Math.max(h * 0.66, h - 220),
+        maxY: rightTop ? Math.min(h * 0.30, 210) : h - 68,
+      },
+    ];
+
+    // 45% chance of a third quiet accent pad in an opposite free corner if margins are generous
+    if (leftW > 200 && rng() < 0.45) {
+      const thirdOnLeft = rng() < 0.5;
+      const useTop = thirdOnLeft ? !leftTop : !rightTop;
+      anchors.push({
+        side: thirdOnLeft ? 'left' : 'right',
+        space: thirdOnLeft ? leftW : rightW,
+        minX: thirdOnLeft ? 48 : mainRect.right + 54,
+        maxX: thirdOnLeft ? Math.max(56, leftW - 54) : Math.max(mainRect.right + 62, w - 48),
+        minY: useTop ? 74 : Math.max(h * 0.72, h - 190),
+        maxY: useTop ? Math.min(h * 0.26, 185) : h - 66,
+        isAccent: true,
       });
     }
 
-    // Lower-right serene pad
-    const lrX = clamp(mainRect.right + rightSpace * 0.64, mainRect.right + 56, w - 52);
-    const lrY = clamp(h * 0.82, h - 180, h - 68);
-    lilyPads.push({
-      baseX: lrX,
-      baseY: lrY,
-      radius: clamp(rightSpace * 0.15, 36, 54),
-      notchAngle: -2.4,
-      notchHalf: 0.22,
-      phase: 3.9,
-      dx: 0,
-      dy: 0,
+    const lotusWinner = rng() < 0.32 ? Math.floor(rng() * 2) : -1;
+
+    function fitsWithoutOverlap(cx, cy, r) {
+      if (cx - r < 8 || cx + r > w - 8 || cy - r < 8 || cy + r > h - 8) return false;
+      if (isInsideMainBox(cx, cy, r + 14)) return false;
+      for (const p of lilyPads) {
+        if (Math.hypot(cx - p.baseX, cy - p.baseY) < r + p.radius + 8) return false;
+      }
+      return true;
+    }
+
+    anchors.forEach((zone, zIdx) => {
+      const primaryR = zone.isAccent
+        ? clamp(zone.space * (0.08 + rng() * 0.04), 22, 34)
+        : clamp(zone.space * (0.12 + rng() * 0.05), 34, 52);
+
+      let placed = null;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const cx = lerp(zone.minX, zone.maxX, rng());
+        const cy = lerp(zone.minY, zone.maxY, rng());
+        if (fitsWithoutOverlap(cx, cy, primaryR)) {
+          placed = {
+            baseX: cx,
+            baseY: cy,
+            radius: primaryR,
+            notchAngle: rng() * Math.PI * 2,
+            notchHalf: 0.20 + rng() * 0.07,
+            phase: rng() * Math.PI * 2,
+            hasLotus: zIdx === lotusWinner,
+            dx: 0,
+            dy: 0,
+          };
+          lilyPads.push(placed);
+          break;
+        }
+      }
+
+      // Optionally sprout 1–2 companion pads around primary clusters
+      if (placed && !zone.isAccent && zone.space > 175) {
+        const companionCount = zone.space > 250 && rng() < 0.35 ? 2 : rng() < 0.72 ? 1 : 0;
+        for (let k = 0; k < companionCount; k++) {
+          const compR = clamp(primaryR * (0.44 + rng() * 0.22), 18, 30);
+          for (let attempt = 0; attempt < 18; attempt++) {
+            const ang = rng() * Math.PI * 2;
+            const dist = primaryR + compR + 10 + rng() * 14;
+            const cx = placed.baseX + Math.cos(ang) * dist;
+            const cy = placed.baseY + Math.sin(ang) * dist;
+            if (fitsWithoutOverlap(cx, cy, compR)) {
+              lilyPads.push({
+                baseX: cx,
+                baseY: cy,
+                radius: compR,
+                notchAngle: rng() * Math.PI * 2,
+                notchHalf: 0.22 + rng() * 0.07,
+                phase: rng() * Math.PI * 2,
+                hasLotus: false,
+                dx: 0,
+                dy: 0,
+              });
+              break;
+            }
+          }
+        }
+      }
     });
   }
 
@@ -268,15 +388,18 @@
       x: cfg.x,
       y: cfg.y,
       angle: cfg.angle,
-      angVel: 0,
       baseSpeed: cfg.baseSpeed,
       speed: cfg.baseSpeed,
       fleeEnergy: 0,
       startleCooldown: 0,
       swimPhase: cfg.swimPhase ?? Math.random() * Math.PI * 2,
+      // Natural burst-and-glide cadence
+      glidePhase: Math.random() * Math.PI * 2,
+      glideRate: 1.15 + Math.random() * 0.42,
+      strokeEffort: 0.6,
       wanderPhase: Math.random() * Math.PI * 2,
-      wanderRate: 0.42 + Math.random() * 0.22,
-      roamClock: Math.random() * 16,
+      wanderRate: 0.38 + Math.random() * 0.22,
+      roamClock: Math.random() * 18,
       wakeAccum: 0,
       spine,
       renderSpine,
@@ -303,10 +426,10 @@
         x: leftX,
         y: h * 0.54,
         angle: -Math.PI * 0.42,
-        baseSpeed: 38 * s,
+        baseSpeed: 36 * s,
         swimPhase: 0.4,
       }),
-      // Right hero koi — Sanke/Yamabuki (pearl & warm gold)
+      // Right hero koi — Sanke / Yamabuki (pearl & warm gold)
       createKoi({
         id: 1,
         side: 'right',
@@ -316,7 +439,7 @@
         x: rightX,
         y: h * 0.42,
         angle: Math.PI * 0.58,
-        baseSpeed: 35 * s,
+        baseSpeed: 33 * s,
         swimPhase: 3.1,
       }),
       // Deep ambient koi — smaller, slower, dimmer, adds vertical depth
@@ -324,17 +447,17 @@
         id: 2,
         side: 'deep',
         style: 'deep',
-        length: 138 * s,
-        rMax: 15 * s,
+        length: 136 * s,
+        rMax: 14.8 * s,
         x: w * 0.5,
-        y: h * 0.78,
+        y: h * 0.80,
         angle: -0.35,
-        baseSpeed: 24 * s,
+        baseSpeed: 22 * s,
         swimPhase: 1.7,
       }),
     ];
 
-    // Pre-step a short natural curve so even the very first frame (or reduced-motion) looks organic
+    // Pre-step a natural S-curve so even the very first frame (or reduced-motion) looks organic
     for (let k = 0; k < 28; k++) {
       stepKois(0.04, k * 0.04, false);
     }
@@ -342,33 +465,33 @@
 
   function getHomeRegion(koi) {
     if (koi.side === 'deep') {
-      return { cx: w * 0.5, cy: h * 0.5, rx: w * 0.42, ry: h * 0.4, strength: 0.35 };
+      return { cx: w * 0.5, cy: h * 0.5, rx: w * 0.42, ry: h * 0.40, strength: 0.32 };
     }
     if (mainRect.hasMargins) {
       const leftW = mainRect.left;
       const rightW = w - mainRect.right;
       if (koi.side === 'left') {
         return {
-          cx: leftW * 0.5,
-          cy: h * 0.5,
-          rx: Math.max(68, leftW * 0.38),
-          ry: h * 0.35,
-          strength: 1.0,
+          cx: leftW * 0.50,
+          cy: h * 0.50,
+          rx: Math.max(70, leftW * 0.40),
+          ry: h * 0.37,
+          strength: 0.95,
         };
       }
       return {
-        cx: mainRect.right + rightW * 0.5,
-        cy: h * 0.5,
-        rx: Math.max(68, rightW * 0.38),
-        ry: h * 0.35,
-        strength: 1.0,
+        cx: mainRect.right + rightW * 0.50,
+        cy: h * 0.50,
+        rx: Math.max(70, rightW * 0.40),
+        ry: h * 0.37,
+        strength: 0.95,
       };
     }
     // Narrow viewport: upper-left and lower-right cruising bands
     if (koi.side === 'left') {
-      return { cx: w * 0.32, cy: h * 0.28, rx: w * 0.32, ry: h * 0.26, strength: 0.55 };
+      return { cx: w * 0.32, cy: h * 0.24, rx: w * 0.34, ry: h * 0.24, strength: 0.52 };
     }
-    return { cx: w * 0.68, cy: h * 0.72, rx: w * 0.32, ry: h * 0.26, strength: 0.55 };
+    return { cx: w * 0.68, cy: h * 0.76, rx: w * 0.34, ry: h * 0.24, strength: 0.52 };
   }
 
   function stepKois(dt, elapsed, allowInteractions) {
@@ -379,30 +502,31 @@
       // Smoothly decay flee state
       koi.fleeEnergy = Math.max(0, koi.fleeEnergy - dt * 0.72);
 
-      // Periodic relaxed roaming window (~5s every 26s) so koi occasionally venture softly
+      // Periodic relaxed roaming window (~5.5s every 26s) so koi occasionally cruise
+      // across the open top/bottom water or dive beneath the center text column
       const cycle = koi.roamClock % 26;
       const roaming = cycle > 20.5;
 
       // 1. Base steering direction: gentle layered sinusoidal wander
       koi.wanderPhase += dt * koi.wanderRate;
       const wanderTurn =
-        Math.sin(koi.wanderPhase) * 0.42 +
-        Math.sin(koi.wanderPhase * 0.47 + koi.id * 2.1) * 0.28;
+        Math.sin(koi.wanderPhase) * 0.40 +
+        Math.sin(koi.wanderPhase * 0.47 + koi.id * 2.1) * 0.26;
 
-      let steerX = Math.cos(koi.angle + wanderTurn * 0.65);
-      let steerY = Math.sin(koi.angle + wanderTurn * 0.65);
+      let steerX = Math.cos(koi.angle + wanderTurn * 0.62);
+      let steerY = Math.sin(koi.angle + wanderTurn * 0.62);
 
-      // 2. Soft home-territory attractor (keeps left koi near left flank, right koi near right flank)
+      // 2. Soft home-territory attractor (keeps left & right koi balanced on their sides)
       const home = getHomeRegion(koi);
       const hx = (koi.x - home.cx) / home.rx;
       const hy = (koi.y - home.cy) / home.ry;
       const hDist = Math.hypot(hx, hy);
       if (hDist > 0.85) {
         const pull =
-          Math.min(2.2, (hDist - 0.85) * 1.15) *
+          Math.min(2.1, (hDist - 0.85) * 1.1) *
           home.strength *
-          (roaming ? 0.22 : 1.0) *
-          (1 - koi.fleeEnergy * 0.75);
+          (roaming ? 0.18 : 1.0) *
+          (1 - koi.fleeEnergy * 0.78);
         const toHomeAngle = Math.atan2(home.cy - koi.y, home.cx - koi.x);
         steerX += Math.cos(toHomeAngle) * pull;
         steerY += Math.sin(toHomeAngle) * pull;
@@ -428,7 +552,42 @@
         }
       }
 
-      // 5. Cursor avoidance — check distance to EVERY segment along the koi's spine!
+      // 5. Curious food-pellet attraction (when calm & within range)
+      let chasingFood = false;
+      if (allowInteractions && !koi.isDeep && koi.fleeEnergy < 0.25 && pellets.length > 0) {
+        let bestPelletIdx = -1;
+        let bestPelletDist = 440;
+        for (let i = 0; i < pellets.length; i++) {
+          const pel = pellets[i];
+          const d = Math.hypot(pel.x - koi.x, pel.y - koi.y);
+          if (d < bestPelletDist) {
+            bestPelletDist = d;
+            bestPelletIdx = i;
+          }
+        }
+        if (bestPelletIdx !== -1) {
+          const pel = pellets[bestPelletIdx];
+          if (bestPelletDist < 24) {
+            // Nibble! Consume pellet and emit a neat little surface ring
+            pellets.splice(bestPelletIdx, 1);
+            spawnRipple(pel.x, pel.y, {
+              maxAge: 1.75,
+              speed: 82,
+              strength: 0.65,
+              band: 46,
+              freq: 0.26,
+            });
+          } else {
+            chasingFood = true;
+            const foodAngle = Math.atan2(pel.y - koi.y, pel.x - koi.x);
+            const pull = 2.4;
+            steerX += Math.cos(foodAngle) * pull;
+            steerY += Math.sin(foodAngle) * pull;
+          }
+        }
+      }
+
+      // 6. Cursor avoidance — check distance to every segment along the koi's spine
       let fleeingNow = false;
       if (allowInteractions && pointer.active && !koi.isDeep) {
         let minDist = Infinity;
@@ -445,6 +604,7 @@
         const fleeRadius = 82 + Math.min(48, pointer.speed * 0.08);
         if (minDist < fleeRadius) {
           fleeingNow = true;
+          chasingFood = false;
           const urgency = clamp(1 - minDist / fleeRadius, 0.15, 1.0);
           let awayX = koi.x - pointer.x;
           let awayY = koi.y - pointer.y;
@@ -493,23 +653,43 @@
         ? 5.8
         : koi.fleeEnergy > 0.2
           ? 3.8
-          : koi.isDeep
-            ? 1.15
-            : 1.75;
+          : chasingFood
+            ? 2.6
+            : koi.isDeep
+              ? 1.15
+              : 1.7;
       const turnDelta = clamp(angleDiff * (fleeingNow ? 6.0 : 2.3), -maxTurnRate, maxTurnRate);
       koi.angle = wrapAngle(koi.angle + turnDelta * dt);
 
-      // Update speed (quick dart acceleration, smooth gliding deceleration)
-      const targetSpeed = koi.baseSpeed * (1 + koi.fleeEnergy * 2.25);
-      const accelRate = targetSpeed > koi.speed ? 7.5 : 1.7;
+      // Burst-and-glide cadence (tail flick propulsion -> serene coasting glide)
+      koi.glidePhase += dt * koi.glideRate;
+      const rawBeat = 0.5 + 0.5 * Math.sin(koi.glidePhase);
+      const naturalStroke = Math.pow(rawBeat, 1.65);
+      const desiredStroke = clamp(
+        naturalStroke + koi.fleeEnergy * 1.1 + (chasingFood ? 0.38 : 0),
+        0,
+        1
+      );
+      koi.strokeEffort = lerp(koi.strokeEffort, desiredStroke, clamp(dt * 4.5, 0, 1));
+
+      // Update speed: gentle burst-glide cruise, rapid burst when fleeing
+      const cruiseMult = 0.68 + koi.strokeEffort * 0.54 + (chasingFood ? 0.22 : 0);
+      const targetSpeed = koi.baseSpeed * (cruiseMult + koi.fleeEnergy * 2.15);
+      const accelRate = targetSpeed > koi.speed ? 6.8 : 1.45;
       koi.speed = lerp(koi.speed, targetSpeed, clamp(accelRate * dt, 0, 1));
 
-      // Advance swimming phase
-      const swimFreq = (koi.isDeep ? 3.2 : 4.2) + koi.speed * 0.052 + koi.fleeEnergy * 6.8;
+      // Advance swimming phase coupled to stroke effort
+      const swimFreq =
+        (koi.isDeep ? 2.6 : 3.0) +
+        koi.strokeEffort * 2.6 +
+        koi.speed * 0.042 +
+        koi.fleeEnergy * 6.5;
       koi.swimPhase += dt * swimFreq;
 
       // Subtle head yaw coupling with swimming stroke
-      const headSway = Math.sin(koi.swimPhase) * (koi.isDeep ? 0.055 : 0.08 + koi.fleeEnergy * 0.05);
+      const headSway =
+        Math.sin(koi.swimPhase) *
+        (koi.isDeep ? 0.045 : 0.045 + koi.strokeEffort * 0.04 + koi.fleeEnergy * 0.05);
       const moveAngle = koi.angle + headSway;
 
       koi.x += Math.cos(moveAngle) * koi.speed * dt;
@@ -531,7 +711,6 @@
         const dy = prev.y - cur.y;
         let segAngle = Math.atan2(dy, dx);
 
-        // Constrain maximum bend between consecutive segments so body curves gracefully
         const bend = wrapAngle(segAngle - prevAngle);
         const maxBend = 0.29;
         if (Math.abs(bend) > maxBend) {
@@ -543,7 +722,8 @@
         prevAngle = segAngle;
       }
 
-      // Build render spine with traveling sinusoidal undulation (zero at head, flowing at tail)
+      // Build render spine with traveling sinusoidal undulation (relaxed during glides!)
+      const glideWaveScale = 0.58 + koi.strokeEffort * 0.48 + koi.fleeEnergy * 0.52;
       for (let i = 0; i < SPINE_COUNT; i++) {
         const t = i / (SPINE_COUNT - 1);
         const p = koi.spine[i];
@@ -555,12 +735,10 @@
         tx /= tLen;
         ty /= tLen;
 
-        // Perpendicular normal
         const nx = -ty;
         const ny = tx;
 
-        const waveAmp =
-          koi.rMax * (0.04 + 0.56 * t * t) * (1 + koi.fleeEnergy * 0.55);
+        const waveAmp = koi.rMax * (0.03 + 0.54 * t * t) * glideWaveScale;
         const lateral = Math.sin(koi.swimPhase - t * 4.9) * waveAmp;
 
         koi.renderSpine[i].x = p.x + nx * lateral;
@@ -569,10 +747,10 @@
         koi.renderSpine[i].ty = ty;
       }
 
-      // Emit subtle wake glyphs behind tail
+      // Emit subtle wake glyphs behind tail (stronger during strokes & fleeing)
       if (allowInteractions && !koi.isDeep) {
-        koi.wakeAccum += dt * (1 + koi.fleeEnergy * 3.0);
-        if (koi.wakeAccum > 0.14) {
+        koi.wakeAccum += dt * (0.65 + koi.strokeEffort * 0.65 + koi.fleeEnergy * 2.8);
+        if (koi.wakeAccum > 0.15) {
           koi.wakeAccum = 0;
           const tail = koi.renderSpine[SPINE_COUNT - 1];
           spawnWake(
@@ -580,7 +758,7 @@
             tail.y + (Math.random() - 0.5) * 8,
             -tail.tx * 8 + (Math.random() - 0.5) * 6,
             -tail.ty * 8 + (Math.random() - 0.5) * 6,
-            0.32 + koi.fleeEnergy * 0.35
+            0.28 + koi.strokeEffort * 0.14 + koi.fleeEnergy * 0.34
           );
         }
       }
@@ -600,14 +778,17 @@
   }
 
   // --- Koi Calico Patterning in body-local (u, v) ---
-  function koiColorAt(koi, u, v, thickness) {
+  function koiColorAt(koi, u, v, thickness, submerged) {
     if (koi.style === 'deep') {
       const patch = Math.hypot((u - 0.34) * 3.4, (v + 0.1) * 1.4);
       return patch < 0.72 ? COLORS.deepSpot : COLORS.deepBase;
     }
 
+    if (submerged) {
+      return COLORS.submerged;
+    }
+
     if (koi.style === 'kohaku') {
-      // Classic Tancho forehead crown + two organic vermilion saddles
       const dCrown = Math.hypot((u - 0.11) * 8.2, v * 2.1);
       const dSaddle1 = Math.hypot((u - 0.35) * 4.0, (v + 0.18) * 1.35);
       const dSaddle2 = Math.hypot((u - 0.60) * 5.0, (v - 0.22) * 1.45);
@@ -635,7 +816,7 @@
   // --- Rasterize a single Koi onto the ASCII grid ---
   function rasterizeKoi(koi) {
     const sp = koi.renderSpine;
-    const pad = koi.rMax * 2.15;
+    const pad = koi.rMax * 2.3;
     let minX = Infinity,
       maxX = -Infinity,
       minY = Infinity,
@@ -656,18 +837,19 @@
     // Precompute pectoral & pelvic fin anchors
     const pecNode = sp[4];
     const pecAngle = Math.atan2(pecNode.ty, pecNode.tx);
-    const pecSweep = 1.02 + Math.sin(koi.swimPhase - 0.9) * 0.16;
+    const pecSweep = 1.02 + Math.sin(koi.swimPhase - 0.9) * (0.10 + koi.strokeEffort * 0.08);
     const pecLen = koi.rMax * 2.05;
     const pecWid = koi.rMax * 0.68;
 
     const pelNode = sp[8];
     const pelAngle = Math.atan2(pelNode.ty, pelNode.tx);
-    const pelSweep = 0.88 + Math.sin(koi.swimPhase - 2.2) * 0.14;
+    const pelSweep = 0.88 + Math.sin(koi.swimPhase - 2.2) * 0.12;
     const pelLen = koi.rMax * 1.15;
     const pelWid = koi.rMax * 0.44;
 
-    // Eye positions (nestled cleanly inside the forehead)
+    // Eye positions (nestled cleanly inside the forehead; hidden when deeply submerged under text)
     const eyeNode = sp[2];
+    const eyeOpen = openWaterFactor(eyeNode.x, eyeNode.y);
     const eyeNx = -eyeNode.ty;
     const eyeNy = eyeNode.tx;
     const eyeOffset = koi.rMax * 0.38;
@@ -675,9 +857,10 @@
     const eyeLR = Math.floor((eyeNode.y + eyeNy * eyeOffset) / cellH);
     const eyeRC = Math.floor((eyeNode.x - eyeNx * eyeOffset) / cellW);
     const eyeRR = Math.floor((eyeNode.y - eyeNy * eyeOffset) / cellH);
-    const showDistinctEyes = !koi.isDeep && (eyeLC !== eyeRC || eyeLR !== eyeRR);
+    const showDistinctEyes =
+      !koi.isDeep && eyeOpen > 0.45 && (eyeLC !== eyeRC || eyeLR !== eyeRR);
 
-    const baseAlpha = koi.isDeep ? 0.30 : 0.88;
+    const baseAlpha = koi.isDeep ? 0.28 : 0.88;
     const finLayer = koi.isDeep ? 1 : 3;
     const bodyLayer = koi.isDeep ? 2 : 4;
     const eyeLayer = koi.isDeep ? 2 : 5;
@@ -689,7 +872,7 @@
           : COLORS.deepFin;
 
     if (showDistinctEyes) {
-      const eyeColor = koi.style === 'kohaku' ? '#5e2e20' : '#5e4c2e';
+      const eyeColor = koi.style === 'kohaku' ? COLORS.kohakuEye : COLORS.sankeEye;
       putCell(eyeLC, eyeLR, '•', eyeColor, 0.9, eyeLayer);
       putCell(eyeRC, eyeRR, '•', eyeColor, 0.9, eyeLayer);
     }
@@ -713,7 +896,6 @@
           const aby = b.y - a.y;
           const abLenSq = abx * abx + aby * aby || 1;
           let proj = ((px - a.x) * abx + (py - a.y) * aby) / abLenSq;
-          // Allow slight extension past the tail tip for the flowing caudal fin
           const maxProj = i === SPINE_COUNT - 2 ? 2.4 : 1.0;
           const minProj = i === 0 ? -0.35 : 0.0;
           proj = clamp(proj, minProj, maxProj);
@@ -728,7 +910,6 @@
             bestDistSq = dSq;
             bestU = (i + proj) / (SPINE_COUNT - 1);
             const segLen = Math.sqrt(abLenSq);
-            // Forward tangent points from b -> a (tail -> head)
             const fx = -abx / segLen;
             const fy = -aby / segLen;
             bestTx = fx;
@@ -738,6 +919,10 @@
         }
 
         const absD = Math.sqrt(bestDistSq);
+        // Smooth depth-dive factor when swimming behind <main>
+        const cellOpen = mainRect.hasMargins ? openWaterFactor(px, py) : 1.0;
+        const submerged = !koi.isDeep && cellOpen < 0.25;
+        const diving = !koi.isDeep && cellOpen < 0.55;
 
         // 2. Check Body Torso (0 <= u <= 0.79)
         if (bestU >= -0.02 && bestU <= 0.79) {
@@ -748,46 +933,69 @@
             const thickness = Math.sqrt(Math.max(0, 1 - normD * normD));
             const v = bestSignedD / Math.max(1, halfW);
 
-            // Pick ASCII glyph based on 3D depth thickness & local orientation
-            const shimmer = (c * 7 + r * 13) & 3;
+            // Body-local UV scale hash so ASCII scales travel smoothly with the skin
+            const scaleHash =
+              (Math.floor(clampedU * 26) * 7 + Math.floor((v + 1) * 4.5) * 13) & 3;
+
             let ch;
-            if (thickness > 0.84) {
-              ch = koi.isDeep ? ':' : shimmer === 0 ? '@' : '#';
-            } else if (thickness > 0.66) {
-              ch = koi.isDeep ? ':' : shimmer === 0 ? '%' : '8';
-            } else if (thickness > 0.48) {
-              ch = koi.isDeep ? '.' : shimmer === 0 ? 'o' : '*';
-            } else if (thickness > 0.30) {
-              ch = koi.isDeep ? '.' : shimmer < 2 ? '+' : '=';
+            if (koi.isDeep || submerged) {
+              // Deep / submerged under text: soft atmospheric silhouette glyphs
+              if (thickness > 0.68) ch = ':';
+              else if (thickness > 0.34) ch = '·';
+              else ch = '.';
+            } else if (diving) {
+              // Transitioning under the edge of the text column
+              if (thickness > 0.74) ch = 'o';
+              else if (thickness > 0.45) ch = '+';
+              else if (thickness > 0.25) ch = ':';
+              else ch = '.';
             } else {
-              // Crisp angle-aware silhouette contour
-              ch = edgeGlyphForAngle(Math.atan2(bestTy, bestTx));
+              // Full surface clarity in open pond water
+              if (thickness > 0.84) {
+                ch = scaleHash === 0 ? '@' : '#';
+              } else if (thickness > 0.66) {
+                ch = scaleHash === 0 ? '%' : '8';
+              } else if (thickness > 0.48) {
+                ch = scaleHash === 0 ? 'o' : '*';
+              } else if (thickness > 0.30) {
+                ch = scaleHash < 2 ? '+' : '=';
+              } else {
+                ch = edgeGlyphForAngle(Math.atan2(bestTy, bestTx));
+              }
             }
 
-            const color = koiColorAt(koi, clampedU, v, thickness);
+            const color = koiColorAt(koi, clampedU, v, thickness, submerged);
             const alpha = baseAlpha * (0.48 + 0.52 * thickness);
             putCell(c, r, ch, color, alpha, bodyLayer);
             continue;
           }
         }
 
-        // 3. Check Flowing Forked Caudal (Tail) Fin (0.76 <= u <= 1.07)
+        // 3. Check Flowing Forked Caudal (Tail) Fin (0.75 < u <= 1.07)
         if (bestU > 0.75 && bestU <= 1.07) {
           const tu = (bestU - 0.75) / 0.32;
-          const outerR = koi.rMax * (0.16 + 0.86 * Math.pow(Math.sin(tu * Math.PI * 0.74), 0.82));
+          const outerR =
+            koi.rMax * (0.16 + 0.86 * Math.pow(Math.sin(tu * Math.PI * 0.74), 0.82));
           const innerR =
             tu > 0.34 ? koi.rMax * 0.44 * Math.pow((tu - 0.34) / 0.66, 1.18) : 0;
 
           if (absD <= outerR && absD >= innerR) {
             const fade = 1 - tu * 0.72;
             const tailAng = Math.atan2(bestTy, bestTx);
+            const tailHash = (Math.floor(tu * 10) + (bestSignedD >= 0 ? 1 : 0)) & 1;
             let ch;
-            if (tu < 0.28) ch = '=';
-            else if (tu < 0.62) ch = ((c + r) & 1) === 0 ? '~' : edgeGlyphForAngle(tailAng);
-            else ch = ((c + r) & 1) === 0 ? ':' : '.';
+            if (koi.isDeep || submerged) {
+              ch = tu < 0.45 ? ':' : '.';
+            } else if (tu < 0.28) {
+              ch = '=';
+            } else if (tu < 0.62) {
+              ch = tailHash === 0 ? '~' : edgeGlyphForAngle(tailAng);
+            } else {
+              ch = tailHash === 0 ? ':' : '.';
+            }
 
             const alpha = baseAlpha * fade * (koi.isDeep ? 0.65 : 0.72);
-            putCell(c, r, ch, finColor, alpha, finLayer);
+            putCell(c, r, ch, submerged ? COLORS.submerged : finColor, alpha, finLayer);
             continue;
           }
         }
@@ -811,14 +1019,14 @@
             const fw = pecWid * Math.sin(ft * Math.PI) * (0.72 + 0.28 * (1 - ft));
             if (Math.abs(localY) <= fw) {
               inFin = true;
-              finFade = (1 - ft * 0.65) * (1 - Math.abs(localY) / (fw + 1) * 0.35);
+              finFade = (1 - ft * 0.65) * (1 - (Math.abs(localY) / (fw + 1)) * 0.35);
               finAng = fAng;
               break;
             }
           }
 
           // Pelvic fin
-          if (!koi.isDeep) {
+          if (!koi.isDeep && !submerged) {
             const pAng = pelAngle + sideSign * (Math.PI - pelSweep);
             const pCos = Math.cos(pAng);
             const pSin = Math.sin(pAng);
@@ -841,12 +1049,21 @@
 
         if (inFin) {
           const ch =
-            finFade > 0.62
-              ? edgeGlyphForAngle(finAng)
-              : finFade > 0.38
-                ? '~'
-                : ':';
-          putCell(c, r, ch, finColor, baseAlpha * finFade * 0.56, finLayer);
+            koi.isDeep || submerged
+              ? '.'
+              : finFade > 0.62
+                ? edgeGlyphForAngle(finAng)
+                : finFade > 0.38
+                  ? '~'
+                  : ':';
+          putCell(
+            c,
+            r,
+            ch,
+            submerged ? COLORS.submerged : finColor,
+            baseAlpha * finFade * 0.56,
+            finLayer
+          );
         }
       }
     }
@@ -855,7 +1072,6 @@
   // --- Rasterize Lily Pads (layered above koi so fish glide smoothly beneath) ---
   function rasterizeLilyPads(elapsed) {
     for (const pad of lilyPads) {
-      // Gentle idle sway + ripple bobbing
       const swayX = Math.sin(elapsed * 0.55 + pad.phase) * 2.2;
       const swayY = Math.cos(elapsed * 0.42 + pad.phase * 1.3) * 1.8;
       const cx = pad.baseX + swayX + pad.dx;
@@ -886,27 +1102,27 @@
           let alpha;
 
           if (normR > 0.80 || (notchDiff < pad.notchHalf + 0.14 && dist > R * 0.22)) {
-            // Delicate pad outline
             ch = edgeGlyphForAngle(ang + Math.PI * 0.5);
             color = COLORS.padEdge;
             alpha = 0.52;
-          } else if (dist < R * 0.20) {
+          } else if (dist < R * 0.18) {
             ch = '·';
             color = COLORS.padEdge;
             alpha = 0.45;
           } else {
-            // Subtle radial leaf veins
             const vein = Math.abs(Math.sin((ang - pad.notchAngle) * 5.0));
-            if (vein < 0.18 && normR > 0.28) {
+            const localDot =
+              (Math.round(dx / cellW) * 3 + Math.round(dy / cellH) * 5) & 3;
+            if (vein < 0.17 && normR > 0.28) {
               ch = edgeGlyphForAngle(ang);
               color = COLORS.padVein;
               alpha = 0.34;
-            } else if (((c * 3 + r * 5) & 3) === 0) {
+            } else if (localDot === 0) {
               ch = '.';
               color = COLORS.padInner;
-              alpha = 0.30;
+              alpha = 0.28;
             } else {
-              // Opaque-enough cover over koi beneath the leaf!
+              // Opaque cover cell so koi smoothly disappear beneath the leaf
               ch = ' ';
               color = COLORS.padInner;
               alpha = 0.01;
@@ -916,15 +1132,27 @@
           putCell(c, r, ch, color, alpha, 7);
         }
       }
+
+      // Rare understated ASCII lotus bud Easter egg (~30% of refreshes)
+      if (pad.hasLotus && R >= 32) {
+        const budAng = pad.notchAngle + Math.PI * 0.85;
+        const bx = cx + Math.cos(budAng) * (R * 0.28);
+        const by = cy + Math.sin(budAng) * (R * 0.28);
+        const bc = Math.floor(bx / cellW);
+        const br = Math.floor(by / cellH);
+        putCell(bc - 1, br, '(', COLORS.lotusPetal, 0.58, 8);
+        putCell(bc, br, '*', COLORS.lotusCore, 0.72, 8);
+        putCell(bc + 1, br, ')', COLORS.lotusPetal, 0.58, 8);
+      }
     }
   }
 
-  // --- Update Ripples, Wakes, and Lily Pad Physics ---
+  // --- Update Ripples, Pellets, Wakes, and Lily Pad Physics ---
   function stepEnvironment(dt, elapsed) {
     // Periodic quiet ambient pond drop
     nextAmbientDrop -= dt;
     if (nextAmbientDrop <= 0) {
-      nextAmbientDrop = 5.5 + Math.random() * 5.5;
+      nextAmbientDrop = 5.8 + Math.random() * 5.5;
       let rx, ry;
       if (mainRect.hasMargins) {
         const onLeft = Math.random() < 0.5;
@@ -951,6 +1179,15 @@
       rip.age += dt;
       if (rip.age >= rip.maxAge) {
         ripples.splice(i, 1);
+      }
+    }
+
+    // Step floating food pellets
+    for (let i = pellets.length - 1; i >= 0; i--) {
+      const pel = pellets[i];
+      pel.age += dt;
+      if (pel.age >= pel.maxAge) {
+        pellets.splice(i, 1);
       }
     }
 
@@ -995,7 +1232,6 @@
 
   // --- Full Frame Composition & Render ---
   function renderFrame(elapsed) {
-    const total = cols * rows;
     bufLayer.fill(0);
 
     // 1. Subtle ambient water surface shimmer (sparse delicate glints)
@@ -1008,7 +1244,7 @@
       for (let c = 0; c < cols; c++) {
         const v =
           Math.sin(c * 0.33 + tA) * Math.cos(r2 - tB) +
-          Math.sin((c * 0.21 - r * 0.27) + tC) * 0.72;
+          Math.sin(c * 0.21 - r * 0.27 + tC) * 0.72;
         if (v > 1.54) {
           const idx = rOff + c;
           bufChar[idx] = v > 1.66 ? '~' : v > 1.60 ? '·' : '.';
@@ -1111,7 +1347,6 @@
             if (absV < 0.085) continue;
 
             const idx = rOff + c;
-            // Don't overwrite solid hero koi interiors with faint ripples; only strong crests shimmer over them
             if (bufLayer[idx] >= 4 && absV < 0.42) continue;
 
             let ch;
@@ -1130,10 +1365,22 @@
       }
     }
 
-    // 5. Floating Lily Pads on the water surface (koi swim beneath them)
+    // 5. Floating Food Pellets
+    for (const pel of pellets) {
+      const bobX = Math.sin(elapsed * 2.1 + pel.phase) * 1.8;
+      const bobY = Math.cos(elapsed * 1.7 + pel.phase) * 1.4;
+      const pc = Math.floor((pel.x + bobX) / cellW);
+      const pr = Math.floor((pel.y + bobY) / cellH);
+      const fadeIn = clamp(pel.age / 0.3, 0, 1);
+      const fadeOut = clamp((pel.maxAge - pel.age) / 1.5, 0, 1);
+      const pulse = Math.sin(elapsed * 3.4 + pel.phase) > 0.25 ? '°' : '·';
+      putCell(pc, pr, pulse, COLORS.pellet, 0.62 * fadeIn * fadeOut, 6);
+    }
+
+    // 6. Floating Lily Pads on the water surface (koi swim beneath them)
     rasterizeLilyPads(elapsed);
 
-    // 6. Paint active ASCII cells to canvas
+    // 7. Paint active ASCII cells to canvas
     ctx.clearRect(0, 0, w, h);
     ctx.font = fontStr;
     ctx.textAlign = 'center';
@@ -1220,19 +1467,18 @@
     if (kois.length === 0) {
       initKois();
     } else if (prevW > 0 && prevH > 0) {
-      // Smoothly rescale koi positions & proportions on viewport resize
       const s = computeKoiScale();
       const sx = w / prevW;
       const sy = h / prevH;
       for (const koi of kois) {
         koi.x *= sx;
         koi.y *= sy;
-        const mult = koi.isDeep ? 138 : koi.id === 0 ? 192 : 184;
-        const rMult = koi.isDeep ? 15 : koi.id === 0 ? 21.5 : 20.5;
+        const mult = koi.isDeep ? 136 : koi.id === 0 ? 192 : 184;
+        const rMult = koi.isDeep ? 14.8 : koi.id === 0 ? 21.5 : 20.5;
         koi.length = mult * s;
         koi.rMax = rMult * s;
         koi.segLen = koi.length / (SPINE_COUNT - 1);
-        koi.baseSpeed = (koi.isDeep ? 24 : koi.id === 0 ? 38 : 35) * s;
+        koi.baseSpeed = (koi.isDeep ? 22 : koi.id === 0 ? 36 : 33) * s;
         for (const p of koi.spine) {
           p.x *= sx;
           p.y *= sy;
@@ -1256,12 +1502,31 @@
         pointer.vy = dy / dt;
         pointer.speed = Math.hypot(pointer.vx, pointer.vy);
 
-        // Subtle fingertip wake when sweeping quickly through open water
-        if (
+        if (pointer.isDown) {
+          pointer.dragDist += Math.hypot(dx, dy);
+          // Click-and-drag water trail across open pond space
+          if (
+            !reducedMotion &&
+            pointer.dragWater &&
+            pointer.dragDist > 12 &&
+            now - pointer.lastDragTime > 58
+          ) {
+            pointer.lastDragTime = now;
+            spawnRipple(e.clientX, e.clientY, {
+              maxAge: 1.55,
+              speed: 86,
+              strength: 0.48,
+              band: 42,
+              freq: 0.25,
+              isUser: true,
+            });
+          }
+        } else if (
+          // Subtle fingertip wake when sweeping quickly through open water
           !reducedMotion &&
           pointer.speed > 340 &&
           now - pointer.lastWakeTime > 125 &&
-          contentMask(e.clientX, e.clientY, false) > 0.75
+          openWaterFactor(e.clientX, e.clientY) > 0.72
         ) {
           pointer.lastWakeTime = now;
           spawnRipple(e.clientX, e.clientY, {
@@ -1283,11 +1548,15 @@
 
   window.addEventListener('pointerleave', () => {
     pointer.active = false;
+    pointer.isDown = false;
+    pointer.dragWater = false;
     pointer.speed = 0;
   });
 
   window.addEventListener('blur', () => {
     pointer.active = false;
+    pointer.isDown = false;
+    pointer.dragWater = false;
     pointer.speed = 0;
   });
 
@@ -1297,6 +1566,16 @@
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       const x = e.clientX;
       const y = e.clientY;
+
+      pointer.isDown = true;
+      pointer.downX = x;
+      pointer.downY = y;
+      pointer.dragDist = 0;
+      const clickedText =
+        e.target && typeof e.target.closest === 'function'
+          ? Boolean(e.target.closest('a, button, p, h1, h2, li, span, code'))
+          : false;
+      pointer.dragWater = !clickedText;
 
       // Primary click ripple
       spawnRipple(x, y, {
@@ -1308,21 +1587,42 @@
         isUser: true,
       });
 
-      // Startle any koi near the splash
+      // Startle any hero koi very close to the splash
+      let startledAny = false;
       for (const koi of kois) {
         if (koi.isDeep) continue;
         const d = Math.hypot(koi.x - x, koi.y - y);
-        if (d < 175) {
-          const intensity = clamp(1 - d / 175, 0.25, 1.0);
-          koi.fleeEnergy = Math.max(koi.fleeEnergy, 0.45 + intensity * 0.55);
+        if (d < 130) {
+          startledAny = true;
+          const intensity = clamp(1 - d / 130, 0.3, 1.0);
+          koi.fleeEnergy = Math.max(koi.fleeEnergy, 0.5 + intensity * 0.5);
           const awayAngle = Math.atan2(koi.y - y, koi.x - x);
-          koi.angle = wrapAngle(koi.angle + wrapAngle(awayAngle - koi.angle) * (0.35 + intensity * 0.45));
+          koi.angle = wrapAngle(
+            koi.angle + wrapAngle(awayAngle - koi.angle) * (0.4 + intensity * 0.45)
+          );
         }
       }
+
+      // Track whether this tap qualifies to drop a calm-water food pellet on release
+      pointer.pendingPellet =
+        !startledAny && !clickedText && !isInsideMainBox(x, y, 12);
 
       if (reducedMotion) {
         renderFrame(performance.now() * 0.001);
       }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      if (pointer.pendingPellet && pointer.dragDist < 16 && !reducedMotion) {
+        spawnPellet(e.clientX, e.clientY);
+      }
+      pointer.isDown = false;
+      pointer.dragWater = false;
+      pointer.pendingPellet = false;
     },
     { passive: true }
   );
