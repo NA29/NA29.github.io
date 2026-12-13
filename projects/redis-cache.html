@@ -15,6 +15,7 @@
   <meta property="og:image" content="https://na29.dev/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Redis-Compatible In-Memory Cache — Nathan Audegond">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Redis-Compatible In-Memory Cache — Nathan Audegond">
   <meta name="twitter:description" content="Shared-nothing, thread-per-core Redis-compatible cache in C++20 using Linux io_uring.">
@@ -36,9 +37,8 @@
     </div>
 
     <p class="reveal" style="--d: 2">
-      A Redis-compatible in-memory cache built from scratch in C++20 around a shared-nothing,
-      thread-per-core architecture. Each core owns its own shard and event loop to eliminate
-      cross-core lock contention, with batched asynchronous I/O through Linux <code>io_uring</code>.
+      A thread-per-core, Redis-compatible cache built in C++20. Each core owns its own shard and
+      batched <code>io_uring</code> event loop, avoiding cross-core lock contention on the hot path.
     </p>
 
     <div class="metrics-grid reveal" style="--d: 3">
@@ -59,15 +59,15 @@
     <section class="reveal" style="--d: 4" aria-labelledby="bench-heading">
       <h2 id="bench-heading">Benchmarks</h2>
       <div class="bench-group">
-        <div class="bench-caption">8-core throughput under &lt;300 &mu;s p99 target</div>
+        <div class="bench-caption">8-core throughput at &lt;300 &mu;s p99</div>
         <div class="bench-row primary">
           <span class="bench-label">This cache</span>
-          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%; --bd: 0"></div></div>
           <span class="bench-val">900k ops/s</span>
         </div>
         <div class="bench-row">
           <span class="bench-label">Redis 7 (I/O)</span>
-          <div class="bench-track"><div class="bench-fill" style="width: 58.8%"></div></div>
+          <div class="bench-track"><div class="bench-fill" style="width: 58.8%; --bd: 1"></div></div>
           <span class="bench-val">~529k ops/s</span>
         </div>
       </div>
@@ -76,12 +76,12 @@
         <div class="bench-caption">Per-core throughput (io_uring vs. epoll build)</div>
         <div class="bench-row primary">
           <span class="bench-label">io_uring</span>
-          <div class="bench-track"><div class="bench-fill" style="width: 100%"></div></div>
+          <div class="bench-track"><div class="bench-fill" style="width: 100%; --bd: 2"></div></div>
           <span class="bench-val">1.24&times;</span>
         </div>
         <div class="bench-row">
           <span class="bench-label">epoll baseline</span>
-          <div class="bench-track"><div class="bench-fill" style="width: 80.6%"></div></div>
+          <div class="bench-track"><div class="bench-fill" style="width: 80.6%; --bd: 3"></div></div>
           <span class="bench-val">1.0&times;</span>
         </div>
       </div>
@@ -91,16 +91,16 @@
       <h2 id="notes-heading">Implementation notes</h2>
       <ul class="detail-list">
         <li>
-          Shared-nothing sharding pins each partition and event loop to a single core, avoiding mutex
-          overhead and cross-core cache-line bouncing on hot keys.
+          Shared-nothing sharding pins each partition and event loop to one core, avoiding mutex
+          overhead and cache-line bouncing on hot keys.
         </li>
         <li>
-          Switching the event loop from <code>epoll</code> to batched <code>io_uring</code>
-          submissions reduced syscalls per request by 6&times; and lifted per-core throughput by 24%.
+          Moving from <code>epoll</code> to batched <code>io_uring</code> submissions cut syscalls
+          per request by 6&times; and improved per-core throughput by 24%.
         </li>
         <li>
-          Protocol and command semantics were validated with a 20M-operation differential test
-          harness running identical randomized workloads against a live Redis instance.
+          A 20M-op differential test harness runs the same randomized workloads against a live
+          Redis instance to catch protocol or command mismatches.
         </li>
       </ul>
     </section>

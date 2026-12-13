@@ -43,7 +43,7 @@
   const mainEl = document.querySelector('main');
 
   // Fresh seed per page load so lily pads randomize on refresh,
-  // yet stay coherent during window resizes.
+  // yet remain stable during window resizes.
   const pondSeed = (Math.random() * 0xffffffff) >>> 0;
 
   function makeRng(seed) {
@@ -56,6 +56,19 @@
     };
   }
 
+  // Distinct depth layers prevent crossing koi from z-fighting / checkerboarding
+  const LAYER_GLINT = 1;
+  const LAYER_WAKE = 2;
+  const LAYER_ROAMER_FIN = 3;
+  const LAYER_ROAMER_BODY = 4;
+  const LAYER_SANKE_FIN = 5;
+  const LAYER_SANKE_BODY = 6;
+  const LAYER_KOHAKU_FIN = 7;
+  const LAYER_KOHAKU_BODY = 8;
+  const LAYER_RIPPLE = 9;
+  const LAYER_USER_RIPPLE = 10;
+  const LAYER_PAD = 11;
+
   // --- Grid & viewport state ---
   let DPR = Math.min(window.devicePixelRatio || 1, 2);
   let w = 0;
@@ -66,7 +79,7 @@
   let cols = 0;
   let rows = 0;
   let fontStr = '';
-  let isMobileLayout = false;
+  let isPortraitPond = false;
 
   // Cell frame buffers (reallocated on resize)
   let bufChar = [];
@@ -76,7 +89,19 @@
   let rippleField = new Float32Array(0);
   let rippleUserMask = new Uint8Array(0);
 
-  // Tight content bounds (actual text region, excluding mobile top/bottom pond windows)
+  // Precomputed per-line character-aware readability grid (1.0 = open water, 0.0 = behind text)
+  let docTextRects = [];
+  let openGrid = new Float32Array(0);
+  let lastMaskScrollX = -99999;
+  let lastMaskScrollY = -99999;
+  let maskDirty = true;
+
+  // Hoisted ambient water glint trig caches (reallocated on resize)
+  let sinColA = new Float32Array(0);
+  let sinColC = new Float32Array(0);
+  let cosColC = new Float32Array(0);
+
+  // Macro content column bounds (used for desktop margin layout & fallback)
   let contentRect = { left: 0, right: 0, top: 0, bottom: 0, hasMargins: false };
 
   // Pointer & interaction state
@@ -100,7 +125,7 @@
     lastDragTime: 0,
   };
 
-  // --- Sumi-e Japanese Ink Palette (restrained, never brighter than page typography) ---
+  // --- Sumi-e Japanese Ink Palette (restrained, calmer than page typography) ---
   const COLORS = {
     waterGlint: '#d8d6cf',
     ripple: '#d4d7d5',
@@ -111,14 +136,14 @@
     padInner: '#394536',
     padVein: '#43503f',
 
-    // Left / top hero koi: Kohaku (bone ivory + restrained vermilion)
+    // Hero koi 1: Kohaku (bone ivory + restrained vermilion)
     kohakuBase: '#d4d2cb',
     kohakuRidge: '#dfddd6',
     kohakuSpot: '#c85d3c',
     kohakuSpotBright: '#d66d4b',
     kohakuFin: '#b5b3ac',
 
-    // Right / bottom hero koi: Yamabuki / Sanke (warm ash + antique ochre + sumi)
+    // Hero koi 2: Yamabuki / Sanke (warm ash + antique ochre + sumi)
     sankeBase: '#ceccc5',
     sankeRidge: '#dad8d1',
     sankeGold: '#b8914e',
@@ -159,11 +184,12 @@
     return a + (b - a) * t;
   }
 
-  // --- Measure tight text bounds so open top/bottom pond windows shine at 100% ---
+  // --- Transform-immune macro column bounds ---
   function updateContentRect() {
     if (!mainEl) {
-      contentRect = { left: w * 0.25, right: w * 0.75, top: 80, bottom: h - 80, hasMargins: w > 900 };
-      isMobileLayout = !contentRect.hasMargins && w < 760;
+      const hasMargins = w > 900;
+      contentRect = { left: w * 0.25, right: w * 0.75, top: 80, bottom: h - 80, hasMargins };
+      isPortraitPond = !hasMargins;
       return;
     }
 
@@ -174,39 +200,158 @@
 
     const firstEl = mainEl.firstElementChild;
     const lastEl = mainEl.lastElementChild;
-    const top = firstEl ? firstEl.getBoundingClientRect().top : mr.top;
-    const bottom = lastEl ? lastEl.getBoundingClientRect().bottom : mr.bottom;
+    const top =
+      firstEl && typeof firstEl.offsetTop === 'number'
+        ? mr.top + firstEl.offsetTop
+        : firstEl
+          ? firstEl.getBoundingClientRect().top
+          : mr.top;
+    const bottom =
+      lastEl && typeof lastEl.offsetTop === 'number'
+        ? mr.top + lastEl.offsetTop + lastEl.offsetHeight
+        : lastEl
+          ? lastEl.getBoundingClientRect().bottom
+          : mr.bottom;
     const left = mr.left + padL;
     const right = mr.right - padR;
 
-    const leftMargin = left;
-    const rightMargin = w - right;
-    const hasMargins = leftMargin >= 115 && rightMargin >= 115;
-
+    const hasMargins = left >= 115 && w - right >= 115;
     contentRect = { left, right, top, bottom, hasMargins };
-    isMobileLayout = !hasMargins && w < 760;
+    isPortraitPond = !hasMargins;
   }
 
-  // Returns 0.0 inside text block, 1.0 in open pond water (smooth feather)
-  function openWaterFactor(px, py) {
-    const padX = isMobileLayout ? 10 : 20;
-    const padY = isMobileLayout ? 14 : 16;
-    const dx = Math.max(contentRect.left - padX - px, 0, px - (contentRect.right + padX));
-    const dy = Math.max(contentRect.top - padY - py, 0, py - (contentRect.bottom + padY));
-    const dist = Math.hypot(dx, dy);
-    const feather = isMobileLayout ? 42 : 62;
-    if (dist >= feather) return 1.0;
-    const s = dist / feather;
-    return s * s * (3 - 2 * s);
+  // --- Per-line character-aware occlusion (dim ONLY behind text, 100% open in whitespace!) ---
+  function collectTextRects() {
+    docTextRects = [];
+    if (!mainEl) {
+      maskDirty = true;
+      return;
+    }
+
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+
+    if (
+      typeof document.createTreeWalker === 'function' &&
+      typeof document.createRange === 'function' &&
+      typeof NodeFilter !== 'undefined'
+    ) {
+      const walker = document.createTreeWalker(mainEl, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let node;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue;
+        if (!val) continue;
+        const start = val.search(/\S/);
+        if (start === -1) continue;
+        let end = val.length;
+        while (end > start && /\s/.test(val[end - 1])) end--;
+        range.setStart(node, start);
+        range.setEnd(node, end);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; i++) {
+          const r = rects[i];
+          if (r.width < 1 || r.height < 1) continue;
+          docTextRects.push({
+            left: r.left + sx,
+            right: r.right + sx,
+            top: r.top + sy,
+            bottom: r.bottom + sy,
+          });
+        }
+      }
+    } else {
+      // Fallback for non-DOM test harnesses
+      docTextRects.push({
+        left: contentRect.left + sx,
+        right: contentRect.right + sx,
+        top: contentRect.top + sy,
+        bottom: contentRect.bottom + sy,
+      });
+    }
+
+    maskDirty = true;
   }
 
-  function contentMask(px, py, isUserRipple) {
-    const open = openWaterFactor(px, py);
-    if (open >= 1.0) return 1.0;
-    const floor = isMobileLayout
-      ? (isUserRipple ? 0.34 : 0.18)
-      : (isUserRipple ? 0.38 : 0.24);
-    return floor + (1 - floor) * open;
+  function rebuildOpenGrid() {
+    openGrid.fill(1);
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    lastMaskScrollX = sx;
+    lastMaskScrollY = sy;
+    maskDirty = false;
+
+    // Core pad merges adjacent lines inside a paragraph (no zebra flicker),
+    // while keeping section gaps & right-hand whitespace wide open at 100%.
+    const padX = isPortraitPond ? 6 : 8;
+    const padY = isPortraitPond ? 4 : 5;
+    const feather = isPortraitPond ? 18 : 22;
+    const invFeather = 1 / feather;
+
+    for (let i = 0; i < docTextRects.length; i++) {
+      const tr = docTextRects[i];
+      const l = tr.left - sx - padX;
+      const r = tr.right - sx + padX;
+      const t = tr.top - sy - padY;
+      const b = tr.bottom - sy + padY;
+
+      const c0 = Math.max(0, Math.floor((l - feather) / cellW));
+      const c1 = Math.min(cols - 1, Math.ceil((r + feather) / cellW));
+      const r0 = Math.max(0, Math.floor((t - feather) / cellH));
+      const r1 = Math.min(rows - 1, Math.ceil((b + feather) / cellH));
+      if (c0 > c1 || r0 > r1) continue;
+
+      for (let row = r0; row <= r1; row++) {
+        const py = (row + 0.5) * cellH;
+        const dy = py < t ? t - py : py > b ? py - b : 0;
+        const dySq = dy * dy;
+        const rOff = row * cols;
+        for (let col = c0; col <= c1; col++) {
+          const px = (col + 0.5) * cellW;
+          const dx = px < l ? l - px : px > r ? px - r : 0;
+          let localOpen;
+          if (dx === 0 && dy === 0) {
+            localOpen = 0;
+          } else {
+            const dist = Math.sqrt(dx * dx + dySq);
+            if (dist >= feather) continue;
+            const s = dist * invFeather;
+            localOpen = s * s * (3 - 2 * s);
+          }
+          const idx = rOff + col;
+          if (localOpen < openGrid[idx]) openGrid[idx] = localOpen;
+        }
+      }
+    }
+  }
+
+  function ensureOpenGrid() {
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    if (maskDirty || sx !== lastMaskScrollX || sy !== lastMaskScrollY) {
+      rebuildOpenGrid();
+    }
+  }
+
+  function openAt(px, py) {
+    ensureOpenGrid();
+    const c = clamp(Math.floor(px / cellW), 0, cols - 1);
+    const r = clamp(Math.floor(py / cellH), 0, rows - 1);
+    return openGrid[r * cols + c];
+  }
+
+  function isClearOfText(cx, cy, clearance) {
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    for (let i = 0; i < docTextRects.length; i++) {
+      const tr = docTextRects[i];
+      const l = tr.left - sx - clearance;
+      const r = tr.right - sx + clearance;
+      const t = tr.top - sy - clearance;
+      const b = tr.bottom - sy + clearance;
+      if (cx >= l && cx <= r && cy >= t && cy <= b) return false;
+    }
+    return true;
   }
 
   function isInsideContentBox(px, py, pad = 12) {
@@ -274,26 +419,27 @@
     lilyPads = [];
     const rng = makeRng(pondSeed);
 
-    function fitsWithoutOverlap(cx, cy, r) {
+    function fitsWithoutOverlap(cx, cy, r, checkMacroBox) {
       if (cx - r < 6 || cx + r > w - 6 || cy - r < 6 || cy + r > h - 6) return false;
-      if (isInsideContentBox(cx, cy, r + 10)) return false;
+      if (checkMacroBox) {
+        if (isInsideContentBox(cx, cy, r + 12)) return false;
+      } else if (!isClearOfText(cx, cy, r + 14)) {
+        return false;
+      }
       for (const p of lilyPads) {
         if (Math.hypot(cx - p.baseX, cy - p.baseY) < r + p.radius + 8) return false;
       }
       return true;
     }
 
-    // Mobile portrait layout: delicate pads tucked cleanly in top & bottom open pond windows
-    if (!contentRect.hasMargins) {
-      const topSpace = Math.max(0, contentRect.top - 10);
-      const bottomSpace = Math.max(0, h - contentRect.bottom - 10);
-
-      if (topSpace >= 58) {
-        const r1 = clamp(topSpace * 0.26, 19, 27);
-        const onRight = rng() < 0.6;
-        const cx = onRight ? w - r1 - 16 - rng() * 24 : r1 + 16 + rng() * 24;
-        const cy = clamp(topSpace * 0.44, r1 + 8, topSpace - r1 - 6);
-        if (fitsWithoutOverlap(cx, cy, r1)) {
+    // Portrait / phone layout: place 1-2 delicate pads strictly in text-clear open pockets
+    if (isPortraitPond) {
+      const r1 = clamp(w * 0.058, 19, 25);
+      // Pocket 1: open water to the right of "Nathan Audegond / Montreal, QC"
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const cx = lerp(w * 0.68, w - r1 - 12, rng());
+        const cy = lerp(r1 + 14, Math.min(h * 0.19, 130), rng());
+        if (fitsWithoutOverlap(cx, cy, r1, false)) {
           lilyPads.push({
             baseX: cx,
             baseY: cy,
@@ -304,29 +450,31 @@
             dx: 0,
             dy: 0,
           });
+          break;
         }
       }
 
-      if (bottomSpace >= 52) {
-        const r2 = clamp(bottomSpace * 0.28, 18, 25);
-        const onLeft = lilyPads.length > 0 ? lilyPads[0].baseX > w * 0.5 : rng() < 0.5;
-        const cx = onLeft ? r2 + 18 + rng() * 26 : w - r2 - 18 - rng() * 26;
-        const cy = clamp(
-          contentRect.bottom + bottomSpace * 0.56,
-          contentRect.bottom + r2 + 8,
-          h - r2 - 8
-        );
-        if (fitsWithoutOverlap(cx, cy, r2)) {
-          lilyPads.push({
-            baseX: cx,
-            baseY: cy,
-            radius: r2,
-            notchAngle: rng() * Math.PI * 2,
-            notchHalf: 0.22 + rng() * 0.06,
-            phase: rng() * Math.PI * 2,
-            dx: 0,
-            dy: 0,
-          });
+      // Pocket 2: clear lower corner or opposite margin pocket (only if clean of text)
+      const r2 = clamp(w * 0.052, 17, 22);
+      const bottomMinY = Math.min(h - r2 - 14, Math.max(h * 0.78, contentRect.bottom + r2 + 10));
+      const bottomMaxY = h - r2 - 12;
+      if (bottomMaxY > bottomMinY) {
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const cx = lerp(r2 + 14, w * 0.44, rng());
+          const cy = lerp(bottomMinY, bottomMaxY, rng());
+          if (fitsWithoutOverlap(cx, cy, r2, false)) {
+            lilyPads.push({
+              baseX: cx,
+              baseY: cy,
+              radius: r2,
+              notchAngle: rng() * Math.PI * 2,
+              notchHalf: 0.22 + rng() * 0.06,
+              phase: rng() * Math.PI * 2,
+              dx: 0,
+              dy: 0,
+            });
+            break;
+          }
         }
       }
       return;
@@ -377,7 +525,7 @@
       for (let attempt = 0; attempt < 16; attempt++) {
         const cx = lerp(zone.minX, zone.maxX, rng());
         const cy = lerp(zone.minY, zone.maxY, rng());
-        if (fitsWithoutOverlap(cx, cy, primaryR)) {
+        if (fitsWithoutOverlap(cx, cy, primaryR, true)) {
           placed = {
             baseX: cx,
             baseY: cy,
@@ -402,7 +550,7 @@
             const dist = primaryR + compR + 10 + rng() * 14;
             const cx = placed.baseX + Math.cos(ang) * dist;
             const cy = placed.baseY + Math.sin(ang) * dist;
-            if (fitsWithoutOverlap(cx, cy, compR)) {
+            if (fitsWithoutOverlap(cx, cy, compR, true)) {
               lilyPads.push({
                 baseX: cx,
                 baseY: cy,
@@ -425,7 +573,7 @@
   const SPINE_COUNT = 16;
   let kois = [];
 
-  // Reusable precomputed segment cache (eliminates inner-loop Math.sqrt calls)
+  // Reusable precomputed segment & fin caches (zero inner-loop allocations or redundant trig)
   const segCache = Array.from({ length: SPINE_COUNT - 1 }, () => ({
     ax: 0,
     ay: 0,
@@ -434,6 +582,17 @@
     abLenSq: 1,
     fx: 1,
     fy: 0,
+  }));
+
+  const finCache = Array.from({ length: 4 }, () => ({
+    ox: 0,
+    oy: 0,
+    cosA: 1,
+    sinA: 0,
+    len: 1,
+    wid: 1,
+    ang: 0,
+    isPec: true,
   }));
 
   function koiHalfWidth(t, rMax) {
@@ -484,31 +643,48 @@
   }
 
   function computeKoiScale() {
-    if (isMobileLayout) return clamp(w / 560, 0.62, 0.76);
+    if (isPortraitPond) return clamp(w / 540, 0.64, 0.78);
     return clamp(w / 1280, 0.78, 1.08);
+  }
+
+  function rebuildRenderSpine(koi) {
+    const glideWaveScale = 0.56 + koi.strokeEffort * 0.46 + koi.fleeEnergy * 0.52;
+    for (let i = 0; i < SPINE_COUNT; i++) {
+      const t = i / (SPINE_COUNT - 1);
+      const p = koi.spine[i];
+      const pPrev = koi.spine[Math.max(0, i - 1)];
+      const pNext = koi.spine[Math.min(SPINE_COUNT - 1, i + 1)];
+      let tx = pPrev.x - pNext.x;
+      let ty = pPrev.y - pNext.y;
+      const tLen = Math.hypot(tx, ty) || 1;
+      tx /= tLen;
+      ty /= tLen;
+
+      const waveAmp = koi.rMax * (0.03 + 0.54 * t * t) * glideWaveScale;
+      const lateral = Math.sin(koi.swimPhase - t * 4.9) * waveAmp;
+
+      koi.renderSpine[i].x = p.x - ty * lateral;
+      koi.renderSpine[i].y = p.y + tx * lateral;
+      koi.renderSpine[i].tx = tx;
+      koi.renderSpine[i].ty = ty;
+    }
   }
 
   function initKois() {
     const s = computeKoiScale();
 
-    if (isMobileLayout) {
-      // Portrait mobile choreography: 2 sleek koi framing the top & bottom pond windows
-      const topBandY = clamp(contentRect.top * 0.48, 34, 68);
-      const bottomBandY = clamp(
-        contentRect.bottom + (h - contentRect.bottom) * 0.52,
-        h - 76,
-        h - 32
-      );
+    if (isPortraitPond) {
+      // Portrait full-pond duet: Kohaku opens in upper-right whitespace, Sanke in lower-left
       kois = [
         createKoi({
           id: 0,
           side: 'left',
           style: 'kohaku',
-          length: 174 * s,
-          rMax: 19.2 * s,
-          x: w * 0.32,
-          y: topBandY,
-          angle: 0.12,
+          length: 170 * s,
+          rMax: 18.5 * s,
+          x: w * 0.74,
+          y: h * 0.14,
+          angle: Math.PI * 0.72,
           baseSpeed: 34 * s,
           swimPhase: 0.4,
         }),
@@ -516,20 +692,18 @@
           id: 1,
           side: 'right',
           style: 'sanke',
-          length: 166 * s,
-          rMax: 18.2 * s,
-          x: w * 0.7,
-          y: bottomBandY,
-          angle: Math.PI - 0.14,
+          length: 156 * s,
+          rMax: 17.2 * s,
+          x: w * 0.26,
+          y: h * 0.84,
+          angle: -Math.PI * 0.22,
           baseSpeed: 31 * s,
           swimPhase: 3.1,
         }),
       ];
     } else {
-      const leftX = contentRect.hasMargins ? contentRect.left * 0.52 : w * 0.24;
-      const rightX = contentRect.hasMargins
-        ? contentRect.right + (w - contentRect.right) * 0.48
-        : w * 0.76;
+      const leftX = contentRect.left * 0.52;
+      const rightX = contentRect.right + (w - contentRect.right) * 0.48;
 
       kois = [
         createKoi({
@@ -577,18 +751,26 @@
   }
 
   function getHomeRegion(koi, elapsed) {
-    if (isMobileLayout) {
-      // Dedicated top & bottom pond sanctuaries on portrait phones
-      if (koi.side === 'left') {
-        const topY = clamp(contentRect.top * 0.48, 34, 72);
-        return { cx: w * 0.5, cy: topY, rx: w * 0.38, ry: Math.max(24, topY * 0.55), strength: 1.05 };
+    if (isPortraitPond) {
+      // Counter-phased full-pond Lissajous roaming — zero top/bottom cages!
+      if (koi.id === 0) {
+        const p = elapsed * 0.088 + 0.55;
+        return {
+          cx: w * 0.5 + Math.sin(p * 1.62) * (w * 0.36),
+          cy: h * 0.5 - Math.cos(p) * (h * 0.40),
+          rx: w * 0.24,
+          ry: h * 0.16,
+          strength: 0.56,
+        };
       }
-      const bottomY = clamp(
-        contentRect.bottom + Math.max(28, (h - contentRect.bottom) * 0.5),
-        h - 86,
-        h - 32
-      );
-      return { cx: w * 0.5, cy: bottomY, rx: w * 0.38, ry: 34, strength: 1.05 };
+      const p = elapsed * 0.076 + Math.PI + 0.35;
+      return {
+        cx: w * 0.5 + Math.cos(p * 1.48) * (w * 0.36),
+        cy: h * 0.5 + Math.sin(p) * (h * 0.40),
+        rx: w * 0.24,
+        ry: h * 0.16,
+        strength: 0.56,
+      };
     }
 
     if (koi.isRoamer) {
@@ -598,31 +780,24 @@
       return { cx, cy, rx: Math.max(95, w * 0.16), ry: Math.max(80, h * 0.16), strength: 0.66 };
     }
 
-    if (contentRect.hasMargins) {
-      const leftW = contentRect.left;
-      const rightW = w - contentRect.right;
-      if (koi.side === 'left') {
-        return {
-          cx: leftW * 0.5,
-          cy: h * 0.5,
-          rx: Math.max(68, leftW * 0.4),
-          ry: h * 0.37,
-          strength: 0.95,
-        };
-      }
+    const leftW = contentRect.left;
+    const rightW = w - contentRect.right;
+    if (koi.side === 'left') {
       return {
-        cx: contentRect.right + rightW * 0.5,
+        cx: leftW * 0.5,
         cy: h * 0.5,
-        rx: Math.max(68, rightW * 0.4),
+        rx: Math.max(68, leftW * 0.4),
         ry: h * 0.37,
         strength: 0.95,
       };
     }
-
-    if (koi.side === 'left') {
-      return { cx: w * 0.32, cy: h * 0.22, rx: w * 0.34, ry: h * 0.22, strength: 0.55 };
-    }
-    return { cx: w * 0.68, cy: h * 0.78, rx: w * 0.34, ry: h * 0.22, strength: 0.55 };
+    return {
+      cx: contentRect.right + rightW * 0.5,
+      cy: h * 0.5,
+      rx: Math.max(68, rightW * 0.4),
+      ry: h * 0.37,
+      strength: 0.95,
+    };
   }
 
   function minDistToSpine(koi, x, y) {
@@ -645,9 +820,9 @@
       koi.roamClock += dt;
       koi.fleeEnergy = Math.max(0, koi.fleeEnergy - dt * 0.72);
 
-      // Periodic relaxed roaming window so koi occasionally cruise across the pond
+      // Periodic relaxed roaming window on desktop so hero koi occasionally venture across the pond
       const cycle = koi.roamClock % 28;
-      const roaming = cycle > 23.0;
+      const roaming = !isPortraitPond && !koi.isRoamer && cycle > 23.0;
 
       // 1. Gentle layered sinusoidal wander
       koi.wanderPhase += dt * koi.wanderRate;
@@ -658,7 +833,7 @@
       let steerX = Math.cos(koi.angle + wanderTurn * 0.6);
       let steerY = Math.sin(koi.angle + wanderTurn * 0.6);
 
-      // 2. Soft home-territory attractor
+      // 2. Soft home / roaming attractor
       const home = getHomeRegion(koi, elapsed);
       const hx = (koi.x - home.cx) / home.rx;
       const hy = (koi.y - home.cy) / home.ry;
@@ -667,39 +842,37 @@
         const pull =
           Math.min(2.1, (hDist - 0.85) * 1.1) *
           home.strength *
-          (roaming && !koi.isRoamer ? 0.2 : 1.0) *
+          (roaming ? 0.2 : 1.0) *
           (1 - koi.fleeEnergy * 0.78);
         const toHomeAngle = Math.atan2(home.cy - koi.y, home.cx - koi.x);
         steerX += Math.cos(toHomeAngle) * pull;
         steerY += Math.sin(toHomeAngle) * pull;
       }
 
-      // 3. Soft viewport boundary avoidance
-      const wallPad = isMobileLayout ? 30 : koi.isRoamer ? 56 : 68;
-      if (koi.x < wallPad) steerX += ((wallPad - koi.x) / wallPad) * 2.6;
-      if (koi.x > w - wallPad) steerX -= ((koi.x - (w - wallPad)) / wallPad) * 2.6;
-      if (koi.y < wallPad) steerY += ((wallPad - koi.y) / wallPad) * 2.6;
-      if (koi.y > h - wallPad) steerY -= ((koi.y - (h - wallPad)) / wallPad) * 2.6;
-
-      // 4. Gentle separation from other koi
+      // 3. Gentle separation from other koi
       for (const other of kois) {
         if (other === koi) continue;
         const dx = koi.x - other.x;
         const dy = koi.y - other.y;
         const dist = Math.hypot(dx, dy);
-        const minSep = isMobileLayout ? 76 : other.isRoamer !== koi.isRoamer ? 88 : 115;
+        const minSep = isPortraitPond ? 84 : other.isRoamer !== koi.isRoamer ? 88 : 115;
         if (dist > 1 && dist < minSep) {
-          const push = ((minSep - dist) / minSep) * (other.isRoamer !== koi.isRoamer ? 0.65 : 1.15);
+          const weight = isPortraitPond ? 0.85 : other.isRoamer !== koi.isRoamer ? 0.65 : 1.15;
+          const push = ((minSep - dist) / minSep) * weight;
           steerX += (dx / dist) * push;
           steerY += (dy / dist) * push;
         }
       }
 
-      // 5. Curious food-pellet attraction
+      // 4. Curious food-pellet attraction
       let chasingFood = false;
       if (allowInteractions && koi.fleeEnergy < 0.25 && pellets.length > 0) {
         let bestPelletIdx = -1;
-        let bestPelletDist = isMobileLayout ? 280 : koi.isRoamer ? 340 : 440;
+        let bestPelletDist = isPortraitPond
+          ? Math.max(440, h * 0.65)
+          : koi.isRoamer
+            ? 340
+            : 440;
         for (let i = 0; i < pellets.length; i++) {
           const pel = pellets[i];
           const d = Math.hypot(pel.x - koi.x, pel.y - koi.y);
@@ -712,12 +885,14 @@
           const pel = pellets[bestPelletIdx];
           if (bestPelletDist < 22) {
             pellets.splice(bestPelletIdx, 1);
+            koi.strokeEffort = Math.max(koi.strokeEffort, 0.85);
             spawnRipple(pel.x, pel.y, {
-              maxAge: 1.8,
-              speed: 80,
-              strength: 0.62,
-              band: 46,
+              maxAge: 1.9,
+              speed: 82,
+              strength: 0.70,
+              band: 48,
               freq: 0.26,
+              isUser: true,
             });
           } else {
             chasingFood = true;
@@ -729,7 +904,7 @@
         }
       }
 
-      // 6. Cursor avoidance across full spine (desktop hover)
+      // 5. Cursor avoidance across full spine (desktop hover)
       let fleeingNow = false;
       if (allowInteractions && pointer.active && !pointer.isTouch) {
         const { minDist, closestNode } = minDistToSpine(koi, pointer.x, pointer.y);
@@ -778,6 +953,15 @@
         }
       }
 
+      // 6. Viewport boundary avoidance (applied AFTER flee so fleeing koi bank smoothly along edges)
+      const wallPadX = isPortraitPond ? 36 : koi.isRoamer ? 56 : 68;
+      const wallPadY = isPortraitPond ? 40 : koi.isRoamer ? 56 : 68;
+      const wallWeight = fleeingNow ? 5.2 : 2.6;
+      if (koi.x < wallPadX) steerX += ((wallPadX - koi.x) / wallPadX) * wallWeight;
+      if (koi.x > w - wallPadX) steerX -= ((koi.x - (w - wallPadX)) / wallPadX) * wallWeight;
+      if (koi.y < wallPadY) steerY += ((wallPadY - koi.y) / wallPadY) * wallWeight;
+      if (koi.y > h - wallPadY) steerY -= ((koi.y - (h - wallPadY)) / wallPadY) * wallWeight;
+
       // Smooth angular steering
       const desiredAngle = Math.atan2(steerY, steerX);
       const angleDiff = wrapAngle(desiredAngle - koi.angle);
@@ -787,9 +971,11 @@
           ? 3.8
           : chasingFood
             ? 2.6
-            : koi.isRoamer
-              ? 1.45
-              : 1.75;
+            : isPortraitPond
+              ? 1.9
+              : koi.isRoamer
+                ? 1.45
+                : 1.75;
       const turnDelta = clamp(angleDiff * (fleeingNow ? 6.0 : 2.3), -maxTurnRate, maxTurnRate);
       koi.angle = wrapAngle(koi.angle + turnDelta * dt);
 
@@ -844,31 +1030,12 @@
         prevAngle = segAngle;
       }
 
-      // Build undulating render spine
-      const glideWaveScale = 0.56 + koi.strokeEffort * 0.46 + koi.fleeEnergy * 0.52;
-      for (let i = 0; i < SPINE_COUNT; i++) {
-        const t = i / (SPINE_COUNT - 1);
-        const p = koi.spine[i];
-        const pPrev = koi.spine[Math.max(0, i - 1)];
-        const pNext = koi.spine[Math.min(SPINE_COUNT - 1, i + 1)];
-        let tx = pPrev.x - pNext.x;
-        let ty = pPrev.y - pNext.y;
-        const tLen = Math.hypot(tx, ty) || 1;
-        tx /= tLen;
-        ty /= tLen;
-
-        const waveAmp = koi.rMax * (0.03 + 0.54 * t * t) * glideWaveScale;
-        const lateral = Math.sin(koi.swimPhase - t * 4.9) * waveAmp;
-
-        koi.renderSpine[i].x = p.x - ty * lateral;
-        koi.renderSpine[i].y = p.y + tx * lateral;
-        koi.renderSpine[i].tx = tx;
-        koi.renderSpine[i].ty = ty;
-      }
+      rebuildRenderSpine(koi);
 
       // Subtle trailing wake glyphs
       if (allowInteractions) {
-        koi.wakeAccum += dt * ((koi.isRoamer ? 0.4 : 0.6) + koi.strokeEffort * 0.55 + koi.fleeEnergy * 2.5);
+        koi.wakeAccum +=
+          dt * ((koi.isRoamer ? 0.4 : 0.6) + koi.strokeEffort * 0.55 + koi.fleeEnergy * 2.5);
         if (koi.wakeAccum > 0.17) {
           koi.wakeAccum = 0;
           const tail = koi.renderSpine[SPINE_COUNT - 1];
@@ -896,35 +1063,49 @@
     }
   }
 
-  // --- Calico Patterning in body-local (u, v) ---
+  // --- Calico Patterning in body-local (u, v) — squared-distance (zero Math.hypot) ---
   function koiColorAt(koi, u, v, thickness) {
     if (koi.style === 'asagi') {
-      const dBack = Math.hypot((u - 0.36) * 3.1, v * 1.65);
-      const dTailMark = Math.hypot((u - 0.62) * 5.8, (v - 0.14) * 1.9);
-      if (dBack < 0.72 || dTailMark < 0.65) {
+      const b1x = (u - 0.36) * 3.1;
+      const b1y = v * 1.65;
+      const b2x = (u - 0.62) * 5.8;
+      const b2y = (v - 0.14) * 1.9;
+      if (b1x * b1x + b1y * b1y < 0.5184 || b2x * b2x + b2y * b2y < 0.4225) {
         return thickness > 0.78 ? COLORS.asagiSlateBright : COLORS.asagiSlate;
       }
       return thickness > 0.84 ? COLORS.asagiRidge : COLORS.asagiBase;
     }
 
     if (koi.style === 'kohaku') {
-      const dCrown = Math.hypot((u - 0.11) * 8.2, v * 2.1);
-      const dSaddle1 = Math.hypot((u - 0.35) * 4.0, (v + 0.18) * 1.35);
-      const dSaddle2 = Math.hypot((u - 0.60) * 5.0, (v - 0.22) * 1.45);
-      if (dCrown < 0.78 || dSaddle1 < 0.86 || dSaddle2 < 0.74) {
+      const c1x = (u - 0.11) * 8.2;
+      const c1y = v * 2.1;
+      const s1x = (u - 0.35) * 4.0;
+      const s1y = (v + 0.18) * 1.35;
+      const s2x = (u - 0.60) * 5.0;
+      const s2y = (v - 0.22) * 1.45;
+      if (
+        c1x * c1x + c1y * c1y < 0.6084 ||
+        s1x * s1x + s1y * s1y < 0.7396 ||
+        s2x * s2x + s2y * s2y < 0.5476
+      ) {
         return thickness > 0.78 ? COLORS.kohakuSpotBright : COLORS.kohakuSpot;
       }
       return thickness > 0.84 ? COLORS.kohakuRidge : COLORS.kohakuBase;
     }
 
-    const dGold1 = Math.hypot((u - 0.18) * 4.8, (v - 0.12) * 1.5);
-    const dGold2 = Math.hypot((u - 0.45) * 4.1, (v + 0.18) * 1.4);
-    const dAccent = Math.hypot((u - 0.30) * 7.2, (v - 0.38) * 1.8);
-    const dSumi = Math.hypot((u - 0.56) * 8.5, (v + 0.30) * 2.1);
+    const suX = (u - 0.56) * 8.5;
+    const suY = (v + 0.30) * 2.1;
+    if (suX * suX + suY * suY < 0.3844) return COLORS.sankeSumi;
 
-    if (dSumi < 0.62) return COLORS.sankeSumi;
-    if (dAccent < 0.68) return COLORS.sankeAccent;
-    if (dGold1 < 0.82 || dGold2 < 0.88) {
+    const acX = (u - 0.30) * 7.2;
+    const acY = (v - 0.38) * 1.8;
+    if (acX * acX + acY * acY < 0.4624) return COLORS.sankeAccent;
+
+    const g1x = (u - 0.18) * 4.8;
+    const g1y = (v - 0.12) * 1.5;
+    const g2x = (u - 0.45) * 4.1;
+    const g2y = (v + 0.18) * 1.4;
+    if (g1x * g1x + g1y * g1y < 0.6724 || g2x * g2x + g2y * g2y < 0.7744) {
       return thickness > 0.78 ? COLORS.sankeGoldBright : COLORS.sankeGold;
     }
     return thickness > 0.84 ? COLORS.sankeRidge : COLORS.sankeBase;
@@ -968,7 +1149,7 @@
     const r0 = Math.max(0, Math.floor((minY - pad) / cellH));
     const r1 = Math.min(rows - 1, Math.ceil((maxY + pad) / cellH));
 
-    // Pectoral & pelvic fin anchors
+    // Precompute all 4 fin anchor transforms once outside the cell loop
     const pecNode = sp[4];
     const pecAngle = Math.atan2(pecNode.ty, pecNode.tx);
     const pecSweep = 1.02 + Math.sin(koi.swimPhase - 0.9) * (0.1 + koi.strokeEffort * 0.08);
@@ -981,9 +1162,44 @@
     const pelLen = koi.rMax * 1.15;
     const pelWid = koi.rMax * 0.44;
 
+    let fIdx = 0;
+    for (let sideSign = -1; sideSign <= 1; sideSign += 2) {
+      const fAng = pecAngle + sideSign * (Math.PI - pecSweep);
+      let fc = finCache[fIdx++];
+      fc.ox = pecNode.x + -pecNode.ty * sideSign * koi.rMax * 0.55;
+      fc.oy = pecNode.y + pecNode.tx * sideSign * koi.rMax * 0.55;
+      fc.cosA = Math.cos(fAng);
+      fc.sinA = Math.sin(fAng);
+      fc.len = pecLen;
+      fc.wid = pecWid;
+      fc.ang = fAng;
+      fc.isPec = true;
+
+      const pAng = pelAngle + sideSign * (Math.PI - pelSweep);
+      fc = finCache[fIdx++];
+      fc.ox = pelNode.x + -pelNode.ty * sideSign * koi.rMax * 0.32;
+      fc.oy = pelNode.y + pelNode.tx * sideSign * koi.rMax * 0.32;
+      fc.cosA = Math.cos(pAng);
+      fc.sinA = Math.sin(pAng);
+      fc.len = pelLen;
+      fc.wid = pelWid;
+      fc.ang = pAng;
+      fc.isPec = false;
+    }
+
     const baseAlpha = koi.isRoamer ? 0.50 : 0.66;
-    const finLayer = koi.isRoamer ? 2 : 3;
-    const bodyLayer = koi.isRoamer ? 3 : 4;
+    const finLayer =
+      koi.style === 'kohaku'
+        ? LAYER_KOHAKU_FIN
+        : koi.style === 'sanke'
+          ? LAYER_SANKE_FIN
+          : LAYER_ROAMER_FIN;
+    const bodyLayer =
+      koi.style === 'kohaku'
+        ? LAYER_KOHAKU_BODY
+        : koi.style === 'sanke'
+          ? LAYER_SANKE_BODY
+          : LAYER_ROAMER_BODY;
     const finColor =
       koi.style === 'kohaku'
         ? COLORS.kohakuFin
@@ -1032,9 +1248,10 @@
           const clampedU = bestU > 0.005 ? bestU : 0.005;
           const halfW = koiHalfWidth(clampedU, koi.rMax);
           if (absD <= halfW) {
-            const normD = absD / (halfW > 1 ? halfW : 1);
+            const denom = halfW > 1 ? halfW : 1;
+            const normD = absD / denom;
             const thickness = Math.sqrt(Math.max(0, 1 - normD * normD));
-            const v = bestSignedD / (halfW > 1 ? halfW : 1);
+            const v = bestSignedD / denom;
 
             const scaleHash =
               (Math.floor(clampedU * 26) * 7 + Math.floor((v + 1) * 4.5) * 13) & 3;
@@ -1052,7 +1269,6 @@
               else if (thickness > 0.34) ch = scaleHash < 2 ? '+' : '=';
               else ch = edgeGlyphForAngle(Math.atan2(bestTy, bestTx));
             } else {
-              // Refined calligraphic ramp (drops harsh '@' and '8')
               if (thickness > 0.82) ch = scaleHash === 0 ? '%' : '#';
               else if (thickness > 0.62) ch = scaleHash === 0 ? 'o' : '%';
               else if (thickness > 0.44) ch = scaleHash === 0 ? 'o' : '*';
@@ -1089,46 +1305,29 @@
           }
         }
 
-        // 3. Gossamer pectoral & pelvic fins
+        // 3. Gossamer pectoral & pelvic fins (using hoisted finCache)
         let inFin = false;
         let finFade = 0;
         let finAng = 0;
 
-        for (let sideSign = -1; sideSign <= 1; sideSign += 2) {
-          const fAng = pecAngle + sideSign * (Math.PI - pecSweep);
-          const cosA = Math.cos(fAng);
-          const sinA = Math.sin(fAng);
-          const rx = px - (pecNode.x + -pecNode.ty * sideSign * koi.rMax * 0.55);
-          const ry = py - (pecNode.y + pecNode.tx * sideSign * koi.rMax * 0.55);
-          const localX = rx * cosA + ry * sinA;
-          const localY = -rx * sinA + ry * cosA;
-          if (localX >= 0 && localX <= pecLen) {
-            const ft = localX / pecLen;
-            const fw = pecWid * Math.sin(ft * Math.PI) * (0.72 + 0.28 * (1 - ft));
-            if (Math.abs(localY) <= fw) {
-              inFin = true;
-              finFade = (1 - ft * 0.65) * (1 - (Math.abs(localY) / (fw + 1)) * 0.35);
-              finAng = fAng;
-              break;
-            }
-          }
-
-          const pAng = pelAngle + sideSign * (Math.PI - pelSweep);
-          const pCos = Math.cos(pAng);
-          const pSin = Math.sin(pAng);
-          const prx = px - (pelNode.x + -pelNode.ty * sideSign * koi.rMax * 0.32);
-          const pry = py - (pelNode.y + pelNode.tx * sideSign * koi.rMax * 0.32);
-          const plX = prx * pCos + pry * pSin;
-          const plY = -prx * pSin + pry * pCos;
-          if (plX >= 0 && plX <= pelLen) {
-            const pft = plX / pelLen;
-            const pfw = pelWid * Math.sin(pft * Math.PI);
-            if (Math.abs(plY) <= pfw) {
-              inFin = true;
-              finFade = (1 - pft * 0.72) * 0.75;
-              finAng = pAng;
-              break;
-            }
+        for (let k = 0; k < 4; k++) {
+          const fc = finCache[k];
+          const rx = px - fc.ox;
+          const ry = py - fc.oy;
+          const localX = rx * fc.cosA + ry * fc.sinA;
+          if (localX < 0 || localX > fc.len) continue;
+          const localY = -rx * fc.sinA + ry * fc.cosA;
+          const ft = localX / fc.len;
+          const fw = fc.isPec
+            ? fc.wid * Math.sin(ft * Math.PI) * (0.72 + 0.28 * (1 - ft))
+            : fc.wid * Math.sin(ft * Math.PI);
+          if (Math.abs(localY) <= fw) {
+            inFin = true;
+            finFade = fc.isPec
+              ? (1 - ft * 0.65) * (1 - (Math.abs(localY) / (fw + 1)) * 0.35)
+              : (1 - ft * 0.72) * 0.75;
+            finAng = fc.ang;
+            break;
           }
         }
 
@@ -1200,7 +1399,7 @@
             }
           }
 
-          putCell(c, r, ch, color, alpha, 7);
+          putCell(c, r, ch, color, alpha, LAYER_PAD);
         }
       }
     }
@@ -1211,7 +1410,8 @@
     nextAmbientDrop -= dt;
     if (nextAmbientDrop <= 0) {
       nextAmbientDrop = 6.2 + Math.random() * 5.8;
-      let rx, ry;
+      let rx = w * 0.5;
+      let ry = h * 0.5;
       if (contentRect.hasMargins) {
         const onLeft = Math.random() < 0.5;
         rx = onLeft
@@ -1219,12 +1419,18 @@
           : contentRect.right + 28 + Math.random() * Math.max(40, w - contentRect.right - 56);
         ry = 48 + Math.random() * Math.max(80, h - 96);
       } else {
-        // On phones, drop quiet ambient ripples in the top or bottom open pond bands
-        const topBand = Math.random() < 0.55;
-        rx = 28 + Math.random() * Math.max(40, w - 56);
-        ry = topBand
-          ? 18 + Math.random() * Math.max(24, contentRect.top - 32)
-          : Math.min(h - 20, contentRect.bottom + 18 + Math.random() * Math.max(24, h - contentRect.bottom - 36));
+        // Pick the clearest whitespace point out of 4 samples across the portrait screen
+        let bestOpen = -1;
+        for (let k = 0; k < 4; k++) {
+          const tx = 24 + Math.random() * Math.max(40, w - 48);
+          const ty = 24 + Math.random() * Math.max(40, h - 48);
+          const op = openAt(tx, ty);
+          if (op > bestOpen) {
+            bestOpen = op;
+            rx = tx;
+            ry = ty;
+          }
+        }
       }
       spawnRipple(rx, ry, {
         maxAge: 2.3,
@@ -1266,7 +1472,6 @@
       pad.dy = lerp(pad.dy, fy, clamp(dt * 5.5, 0, 1));
     }
 
-    // Frame-rate independent wake damping
     const wakeDamp = Math.pow(0.94, dt * 60);
     for (let i = wakes.length - 1; i >= 0; i--) {
       const wk = wakes[i];
@@ -1285,25 +1490,35 @@
 
   // --- Full Frame Composition & Render ---
   function renderFrame(elapsed) {
+    ensureOpenGrid();
     bufLayer.fill(0);
 
-    // 1. Subtle ambient water glints (sparse ~3-4% of cells)
+    // 1. Subtle ambient water glints (hoisted 1D trig: ~60x fewer Math.sin/cos calls!)
     const tA = elapsed * 0.40;
     const tB = elapsed * 0.28;
     const tC = elapsed * 0.20;
+    for (let c = 0; c < cols; c++) {
+      sinColA[c] = Math.sin(c * 0.33 + tA);
+      const aC = c * 0.21 + tC;
+      sinColC[c] = Math.sin(aC);
+      cosColC[c] = Math.cos(aC);
+    }
     for (let r = 0; r < rows; r++) {
       const rOff = r * cols;
-      const r2 = r * 0.51;
+      const cosRowB = Math.cos(r * 0.51 - tB);
+      const bC = r * 0.27;
+      const sinRowC = Math.sin(bC);
+      const cosRowC = Math.cos(bC);
       for (let c = 0; c < cols; c++) {
         const v =
-          Math.sin(c * 0.33 + tA) * Math.cos(r2 - tB) +
-          Math.sin(c * 0.21 - r * 0.27 + tC) * 0.72;
+          sinColA[c] * cosRowB +
+          (sinColC[c] * cosRowC - cosColC[c] * sinRowC) * 0.72;
         if (v > 1.56) {
           const idx = rOff + c;
           bufChar[idx] = v > 1.67 ? '~' : v > 1.61 ? '·' : '.';
           bufColor[idx] = COLORS.waterGlint;
           bufAlpha[idx] = 0.04 + (v - 1.56) * 0.22;
-          bufLayer[idx] = 1;
+          bufLayer[idx] = LAYER_GLINT;
         }
       }
     }
@@ -1314,10 +1529,10 @@
       const r = Math.floor(wk.y / cellH);
       const life = 1 - wk.age / wk.maxAge;
       const ch = life > 0.6 ? '~' : life > 0.3 ? '·' : '.';
-      putCell(c, r, ch, COLORS.wake, wk.strength * life * 0.38, 2);
+      putCell(c, r, ch, COLORS.wake, wk.strength * life * 0.38, LAYER_WAKE);
     }
 
-    // 3. Procedural ASCII Koi (roamer first, then hero pair)
+    // 3. Procedural ASCII Koi (Asagi -> Sanke -> Kohaku cleanly layered)
     for (const koi of kois) {
       if (koi.isRoamer) rasterizeKoi(koi);
     }
@@ -1384,7 +1599,7 @@
             impactCh,
             COLORS.rippleBright,
             (1 - rip.age / 0.24) * rip.strength * 0.64,
-            rip.isUser ? 6 : 5
+            rip.isUser ? LAYER_USER_RIPPLE : LAYER_RIPPLE
           );
         }
       }
@@ -1398,7 +1613,7 @@
             const absV = Math.abs(val);
             if (absV < 0.09) continue;
 
-            if (bufLayer[idx] >= 4 && absV < 0.44) continue;
+            if (bufLayer[idx] >= LAYER_SANKE_BODY && absV < 0.44) continue;
 
             let ch;
             if (absV > 0.58) ch = val > 0 ? '≈' : '~';
@@ -1409,7 +1624,7 @@
 
             const color = absV > 0.46 ? COLORS.rippleBright : COLORS.ripple;
             const alpha = clamp(absV * 0.60, 0.05, 0.50);
-            putCell(c, r, ch, color, alpha, rippleUserMask[idx] ? 6 : 5);
+            putCell(c, r, ch, color, alpha, rippleUserMask[idx] ? LAYER_USER_RIPPLE : LAYER_RIPPLE);
           }
         }
       }
@@ -1424,18 +1639,17 @@
       const fadeIn = clamp(pel.age / 0.3, 0, 1);
       const fadeOut = clamp((pel.maxAge - pel.age) / 1.5, 0, 1);
       const pulse = Math.sin(elapsed * 3.4 + pel.phase) > 0.25 ? '°' : '·';
-      putCell(pc, pr, pulse, COLORS.pellet, 0.58 * fadeIn * fadeOut, 6);
+      putCell(pc, pr, pulse, COLORS.pellet, 0.58 * fadeIn * fadeOut, LAYER_USER_RIPPLE);
     }
 
     // 6. Lily pads on top of the surface
     rasterizeLilyPads(elapsed);
 
-    // 7. Paint active ASCII cells
+    // 7. Paint active ASCII cells with O(1) character-aware dimming
     ctx.clearRect(0, 0, w, h);
-    ctx.font = fontStr;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
 
+    const baseFloor = 0.30;
+    const rippleFloor = 0.42;
     let lastColor = '';
     let lastAlpha = -1;
 
@@ -1449,8 +1663,9 @@
         const ch = bufChar[idx];
         if (ch === ' ') continue;
 
-        const px = (c + 0.5) * cellW;
-        const mask = contentMask(px, py, layer === 6);
+        const open = openGrid[idx];
+        const floor = layer === LAYER_USER_RIPPLE ? rippleFloor : baseFloor;
+        const mask = open >= 1 ? 1 : floor + (1 - floor) * open;
         const alpha = bufAlpha[idx] * mask;
         if (alpha < 0.015) continue;
 
@@ -1463,31 +1678,30 @@
           ctx.globalAlpha = alpha;
           lastAlpha = alpha;
         }
-        ctx.fillText(ch, px, py);
+        ctx.fillText(ch, (c + 0.5) * cellW, py);
       }
     }
 
     ctx.globalAlpha = 1;
   }
 
-  // --- Shared Tap / Click Splash Handler ---
-  function triggerPondTap(x, y, clickedText, allowPellet) {
-    if (reducedMotion) return;
+  // --- Shared Tap / Click Splash Handler (returns startledAny) ---
+  function triggerPondTap(x, y, blocked, allowPellet) {
+    if (reducedMotion) return false;
 
     spawnRipple(x, y, {
       maxAge: 2.75,
-      speed: isMobileLayout ? 96 : 116,
+      speed: isPortraitPond ? 98 : 116,
       strength: 0.92,
-      band: isMobileLayout ? 56 : 72,
+      band: isPortraitPond ? 56 : 72,
       freq: 0.22,
       isUser: true,
     });
 
-    // Check full spine of each koi (not just the head!)
     let startledAny = false;
     for (const koi of kois) {
       const { minDist } = minDistToSpine(koi, x, y);
-      const radius = isMobileLayout ? 88 : koi.isRoamer ? 105 : 125;
+      const radius = isPortraitPond ? 88 : koi.isRoamer ? 105 : 125;
       if (minDist < radius) {
         startledAny = true;
         const intensity = clamp(1 - minDist / radius, 0.3, 1.0);
@@ -1499,9 +1713,10 @@
       }
     }
 
-    if (allowPellet && !startledAny && !clickedText && !isInsideContentBox(x, y, 10)) {
+    if (allowPellet && !startledAny && !blocked && openAt(x, y) > 0.55) {
       spawnPellet(x, y);
     }
+    return startledAny;
   }
 
   // --- Resize & Initialization ---
@@ -1519,20 +1734,22 @@
     const nextW = window.innerWidth;
     const nextH = window.innerHeight;
 
-    // Ignore mobile browser URL-bar height-only scroll resizes so koi & pads stay rock-steady
+    // Ignore mobile browser URL-bar height-only scroll resizes so koi & pads stay steady
     if (!force && coarsePointer && Math.abs(nextW - w) < 2 && nextDPR === DPR) {
       updateContentRect();
+      collectTextRects();
       return;
     }
 
     if (!force && Math.abs(nextW - w) < 2 && Math.abs(nextH - h) < 2 && nextDPR === DPR) {
       updateContentRect();
+      collectTextRects();
       return;
     }
 
     const prevW = w;
     const prevH = h;
-    const prevMobile = isMobileLayout;
+    const prevPortrait = isPortraitPond;
     DPR = nextDPR;
     w = nextW;
     h = nextH;
@@ -1542,6 +1759,10 @@
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
     measureFontMetrics();
+    ctx.font = fontStr;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
     cols = Math.ceil(w / cellW);
     rows = Math.ceil(h / cellH);
 
@@ -1552,11 +1773,17 @@
     bufLayer = new Uint8Array(total);
     rippleField = new Float32Array(total);
     rippleUserMask = new Uint8Array(total);
+    openGrid = new Float32Array(total);
+    sinColA = new Float32Array(cols);
+    sinColC = new Float32Array(cols);
+    cosColC = new Float32Array(cols);
 
     updateContentRect();
+    collectTextRects();
+    rebuildOpenGrid();
     buildLilyPads();
 
-    if (kois.length === 0 || (prevW > 0 && prevMobile !== isMobileLayout)) {
+    if (kois.length === 0 || (prevW > 0 && prevPortrait !== isPortraitPond)) {
       initKois();
     } else if (prevW > 0 && prevH > 0) {
       const s = computeKoiScale();
@@ -1565,11 +1792,11 @@
       for (const koi of kois) {
         koi.x *= sx;
         koi.y *= sy;
-        const mult = isMobileLayout
-          ? koi.id === 0 ? 174 : 166
+        const mult = isPortraitPond
+          ? koi.id === 0 ? 170 : 156
           : koi.isRoamer ? 154 : koi.id === 0 ? 188 : 180;
-        const rMult = isMobileLayout
-          ? koi.id === 0 ? 19.2 : 18.2
+        const rMult = isPortraitPond
+          ? koi.id === 0 ? 18.5 : 17.2
           : koi.isRoamer ? 17.2 : koi.id === 0 ? 21 : 20;
         koi.length = mult * s;
         koi.rMax = rMult * s;
@@ -1579,6 +1806,7 @@
           p.x *= sx;
           p.y *= sy;
         }
+        rebuildRenderSpine(koi);
       }
     }
 
@@ -1614,7 +1842,6 @@
 
         if (pointer.isDown) {
           pointer.dragDist += Math.hypot(dx, dy);
-          // Click-and-drag water trail for desktop pointers (never hijack mobile touch scrolling)
           if (
             !reducedMotion &&
             !isTouch &&
@@ -1637,7 +1864,7 @@
           !isTouch &&
           pointer.speed > 340 &&
           now - pointer.lastWakeTime > 130 &&
-          openWaterFactor(e.clientX, e.clientY) > 0.72
+          openAt(e.clientX, e.clientY) > 0.72
         ) {
           pointer.lastWakeTime = now;
           spawnRipple(e.clientX, e.clientY, {
@@ -1679,29 +1906,25 @@
       pointer.dragDist = 0;
       pointer.active = !isTouch;
 
-      const clickedText =
+      // Only treat truly interactive controls as blocked — NOT empty whitespace inside block elements
+      const tappedInteractive =
         e.target && typeof e.target.closest === 'function'
-          ? Boolean(e.target.closest('a, button, p, h1, h2, li, span, code'))
+          ? Boolean(e.target.closest('a, button, code'))
           : false;
-      pointer.dragWater = !clickedText && !isTouch;
+      const inOpenWater = openAt(x, y) > 0.55;
 
       if (isTouch) {
-        // Defer mobile ripples to pointerup so vertical scrolling never triggers splash rings
-        pointer.pendingTouchTap = !clickedText;
+        // Defer mobile taps to pointerup so vertical scrolling never triggers splash rings
+        pointer.dragWater = false;
+        pointer.pendingTouchTap = !tappedInteractive;
         return;
       }
 
-      // Desktop: immediate tactile ripple + full-spine startle check; pellet drops on clean release
-      triggerPondTap(x, y, clickedText, false);
-      let nearAnyKoi = false;
-      for (const koi of kois) {
-        const { minDist } = minDistToSpine(koi, x, y);
-        if (minDist < (koi.isRoamer ? 105 : 125)) {
-          nearAnyKoi = true;
-          break;
-        }
-      }
-      pointer.pendingPellet = !nearAnyKoi && !clickedText && !isInsideContentBox(x, y, 10);
+      // Guard desktop drag-trails to open water so text selection stays quiet
+      pointer.dragWater = !tappedInteractive && inOpenWater && !isInsideContentBox(x, y, 8);
+
+      const startledAny = triggerPondTap(x, y, tappedInteractive, false);
+      pointer.pendingPellet = !startledAny && !tappedInteractive && inOpenWater;
     },
     { passive: true }
   );
@@ -1712,7 +1935,19 @@
       const isTouch = e.pointerType === 'touch';
       if (isTouch) {
         if (pointer.pendingTouchTap && pointer.dragDist < 10) {
-          triggerPondTap(e.clientX, e.clientY, false, true);
+          const x = e.clientX;
+          const y = e.clientY;
+          let nearKoi = false;
+          for (const koi of kois) {
+            if (minDistToSpine(koi, x, y).minDist < 62) {
+              nearKoi = true;
+              break;
+            }
+          }
+          // Tap on a koi pokes it; tap in any open whitespace ripples & feeds
+          if (nearKoi || openAt(x, y) > 0.55) {
+            triggerPondTap(x, y, false, !nearKoi);
+          }
         }
         resetPointerState();
         return;
@@ -1731,7 +1966,7 @@
   window.addEventListener(
     'scroll',
     () => {
-      updateContentRect();
+      maskDirty = true;
       if (reducedMotion) renderFrame(performance.now() * 0.001);
     },
     { passive: true }
@@ -1743,19 +1978,31 @@
     resizeTimer = setTimeout(() => resize(false), 110);
   });
 
+  // Refresh exact line rects after fonts finish loading (catches Inter reflows too!)
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => {
       const prevW = cellW;
       measureFontMetrics();
       if (Math.abs(cellW - prevW) > 0.25) {
         resize(true);
-      } else if (reducedMotion) {
-        renderFrame(performance.now() * 0.001);
+      } else {
+        updateContentRect();
+        collectTextRects();
+        if (isPortraitPond) buildLilyPads();
+        if (reducedMotion) renderFrame(performance.now() * 0.001);
       }
     });
   }
 
-  // --- Main Loop (calm filmic 30fps cap + true pause when tab is hidden) ---
+  // Re-collect exact text line rects once the 420ms staggered .reveal entrance settles
+  setTimeout(() => {
+    updateContentRect();
+    collectTextRects();
+    if (isPortraitPond) buildLilyPads();
+    if (reducedMotion) renderFrame(performance.now() * 0.001);
+  }, 680);
+
+  // --- Main Loop (calm filmic 30fps cap + clean pause/resume on visibility & bfcache) ---
   resize(true);
 
   const FRAME_INTERVAL = 1000 / 30;
@@ -1785,15 +2032,26 @@
     rafId = requestAnimationFrame(loop);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    } else {
-      startLoop();
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
     }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopLoop();
+    else startLoop();
+  });
+
+  window.addEventListener('pagehide', () => {
+    resetPointerState();
+    stopLoop();
+  });
+
+  window.addEventListener('pageshow', () => {
+    resetPointerState();
+    startLoop();
   });
 
   startLoop();
