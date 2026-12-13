@@ -154,11 +154,11 @@ section h2 {
 /* Projects */
 .project-list {
   list-style: none;
-  margin: 0;
+  margin: -6px 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
 }
 
 .project-row {
@@ -167,7 +167,7 @@ section h2 {
   align-items: baseline;
   gap: 16px;
   text-decoration: none;
-  padding: 8px 12px;
+  padding: 6px 12px;
   margin: 0 -12px;
   border-radius: 7px;
   -webkit-tap-highlight-color: transparent;
@@ -182,6 +182,11 @@ section h2 {
   .project-row:hover .project-meta {
     color: var(--muted);
   }
+
+  .project-row:hover .project-arrow {
+    color: var(--fg);
+    transform: translateX(3px);
+  }
 }
 
 .project-row:active {
@@ -192,6 +197,14 @@ section h2 {
   font-weight: 500;
   color: var(--fg);
   letter-spacing: -0.01em;
+}
+
+.project-arrow {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 13px;
+  color: var(--faint);
+  transition: transform 0.16s ease, color 0.16s ease;
 }
 
 .project-meta {
@@ -442,7 +455,8 @@ footer {
   }
 
   .project-list {
-    gap: 14px;
+    margin: 0;
+    gap: 16px;
   }
 
   .project-row {
