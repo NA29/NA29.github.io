@@ -2550,22 +2550,58 @@
     return true;
   }
 
-  // --- Wire hidden ASCII Thunderbolt trigger to Nathan Audegond & NA29 ---
-  const nameTrigger = document.querySelector('.home-page .identity h1 a');
-  if (nameTrigger) {
-    nameTrigger.addEventListener('click', (e) => {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-      e.preventDefault();
-      triggerThunderboltFeast(nameTrigger);
-    });
-  }
+  // --- Wire hidden ASCII Thunderbolt trigger exclusively to NA29 ---
+  const thunderTrigger = document.querySelector('[data-thunder-trigger]');
+  if (thunderTrigger) {
+    const baseLabel = (thunderTrigger.textContent || 'NA29').trim();
+    const sparkGlyphs = ['/', '\\', '*', '~', '+'];
+    let sparkTimer = null;
 
-  const monogramTrigger = document.querySelector('.home-page .footer-note');
-  if (monogramTrigger) {
-    monogramTrigger.style.cursor = 'pointer';
-    monogramTrigger.addEventListener('click', (e) => {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-      triggerThunderboltFeast(monogramTrigger);
+    function runMicroSpark() {
+      if (reducedMotion || document.hidden || feast || !thunderTrigger.isConnected) {
+        scheduleNextSpark(6500);
+        return;
+      }
+      // Two crisp 58ms ASCII crackle frames foreshadowing the thunderbolt
+      const chars = baseLabel.split('');
+      const i1 = Math.floor(Math.random() * chars.length);
+      const i2 = (i1 + 1 + Math.floor(Math.random() * (chars.length - 1))) % chars.length;
+
+      thunderTrigger.classList.add('is-spark');
+      const f1 = chars.slice();
+      f1[i1] = sparkGlyphs[Math.floor(Math.random() * sparkGlyphs.length)];
+      thunderTrigger.textContent = f1.join('');
+
+      setTimeout(() => {
+        if (feast) return;
+        const f2 = chars.slice();
+        f2[i2] = sparkGlyphs[Math.floor(Math.random() * sparkGlyphs.length)];
+        thunderTrigger.textContent = f2.join('');
+      }, 60);
+
+      setTimeout(() => {
+        thunderTrigger.classList.remove('is-spark');
+        if (!feast) thunderTrigger.textContent = baseLabel;
+        scheduleNextSpark(6200 + Math.random() * 2800);
+      }, 175);
+    }
+
+    function scheduleNextSpark(delayMs) {
+      clearTimeout(sparkTimer);
+      if (reducedMotion) return;
+      sparkTimer = setTimeout(runMicroSpark, delayMs);
+    }
+
+    // First quiet spark after ~3.6s so attentive visitors catch it while reading
+    scheduleNextSpark(3600);
+
+    thunderTrigger.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      clearTimeout(sparkTimer);
+      thunderTrigger.classList.remove('is-spark');
+      if (!feast) thunderTrigger.textContent = baseLabel;
+      triggerThunderboltFeast(thunderTrigger);
+      scheduleNextSpark(14000);
     });
   }
 
